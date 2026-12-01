@@ -20,6 +20,7 @@ import android.os.HandlerThread
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.luminaauth.plugin.PluginManager
+import com.luminaauth.plugin.resolveIsp
 import java.net.NetworkInterface
 import java.util.Collections
 
@@ -936,7 +937,12 @@ class AutoLoginService : Service() {
 
         val username = cfg[0]
         val password = cfg[1]
-        val isp = "after"
+        // 运营商必须取自插件声明和用户选择：写死成 after 时，多运营商插件会拼错账号
+        val savedIsp = cfg[2]
+        val isp = plugin?.resolveIsp(savedIsp) ?: savedIsp
+        if (plugin != null && plugin.isps.isNotEmpty() && isp != savedIsp) {
+            LogBuffer.addDetail("AUTH", "isp_fallback saved=${savedIsp.ifEmpty { "na" }} use=$isp")
+        }
 
         LogBuffer.add("MON", "campus=enter ssid=$ssid act=auth")
         val notifyMode = PrefUtils.isNotifyDetectEnabled(this)

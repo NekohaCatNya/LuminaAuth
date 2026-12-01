@@ -10,10 +10,10 @@ class SessionState(
     val inputs: MutableMap<String, String> = HashMap(),
     initialIspSuffix: String? = null,
 ) {
-    var ispSuffix: String = initialIspSuffix
+    var ispSuffix: String = initialIspSuffix?.takeIf { it.isNotEmpty() }
         ?: plugin.isps.firstOrNull { it.default }?.id
         ?: plugin.isps.firstOrNull()?.id
-        ?: ""
+        ?: LEGACY_ISP
 
     var ip: String? = null
     /** 当前 wlan0 的 MAC（12 位十六进制，无冒号）；拿不到时退回全 0。 */
