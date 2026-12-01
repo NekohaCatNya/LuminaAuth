@@ -6,6 +6,7 @@ import com.luminaauth.plugin.Outcome
 import com.luminaauth.plugin.Plugin
 import com.luminaauth.plugin.PluginManager
 import com.luminaauth.plugin.PluginRuntime
+import com.luminaauth.plugin.resolveIsp
 import com.luminaauth.plugin.SessionState
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -66,7 +67,8 @@ object LoginService {
         val inputs = HashMap<String, String>()
         inputs[Plugin.FIELD_USERNAME] = username
         inputs[Plugin.FIELD_PASSWORD] = password
-        val suffix = isp?.let { if (it.startsWith("@")) it.substring(1) else it }
+        // 旧版本残留值/换插件后的失效值都要校准，不能用空串顶掉插件默认项
+        val suffix = plugin.resolveIsp(isp).takeIf { it.isNotEmpty() }
         val state = SessionState(plugin, inputs, suffix)
         state.ip = ip
         state.mac = mac

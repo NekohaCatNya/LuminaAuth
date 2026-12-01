@@ -91,6 +91,24 @@ data class IspDef(
     val name: String get() = label
 }
 
+/**
+ * 把外部传进来的运营商后缀校准成本插件真正声明过的值。
+ * 顺序：完全匹配 → 插件的 default 项 → 第一项 → 兼容值 after。
+ * 这样换插件、旧版本残留值、空值都不会拼出非法账号。
+ */
+fun Plugin.resolveIsp(requested: String?): String {
+    val want = requested?.trim()?.removePrefix("@").orEmpty()
+    // 插件完全没声明 isps：保持旧版固定 after 的行为，避免把老插件/${isp} 打成空串
+    if (isps.isEmpty()) return want.ifEmpty { LEGACY_ISP }
+    return isps.firstOrNull { it.id == want }?.id
+        ?: isps.firstOrNull { it.default }?.id
+        ?: isps.firstOrNull()?.id
+        ?: LEGACY_ISP
+}
+
+/** vc150 及更早写死的教职工后缀，仅作无 isps 插件的兼容兜底。 */
+const val LEGACY_ISP = "after"
+
 data class CheckDef(
     val method: String,
     val url: String,

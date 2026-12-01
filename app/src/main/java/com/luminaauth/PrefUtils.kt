@@ -24,6 +24,7 @@ object PrefUtils {
     private const val KEY_AUTH_STATE_TIME = "auth_status_ts"
     private const val KEY_WIFI_DISCONNECT_TS = "wifi_disconnect_ts"
     private const val KEY_NET_CHANNEL = "net_channel"
+    private const val KEY_ISP = "isp"
 
     const val DEFAULT_POLL_INTERVAL_MS = 10000L
     const val DEFAULT_WAIT_TIME_MS = 5000L
@@ -155,16 +156,24 @@ object PrefUtils {
         prefs(context).edit()
             .putString("username", username)
             .putString("password", password)
-            .putString("isp", ispSuffix ?: "")
+            .putString(KEY_ISP, ispSuffix ?: "")
             .apply()
 
     @JvmStatic fun loadConfig(context: Context): Array<String>? {
         val p = prefs(context)
         val u = p.getString("username", null) ?: return null
         val pw = p.getString("password", null) ?: return null
-        val i = p.getString("isp", null) ?: return null
+        // 旧版本可能没有写 isp 这一项，不能因此把已保存的账号密码判成无效
+        val i = p.getString(KEY_ISP, "") ?: ""
         return arrayOf(u, pw, i)
     }
+
+    /** 单独读/写运营商选项，避免切换运营商时把用户名密码一起覆盖成空值。 */
+    @JvmStatic fun getIsp(context: Context): String =
+        prefs(context).getString(KEY_ISP, "") ?: ""
+
+    @JvmStatic fun setIsp(context: Context, ispSuffix: String) =
+        prefs(context).edit().putString(KEY_ISP, ispSuffix).apply()
 
     @JvmStatic fun getThemeMode(context: Context): Int =
         prefs(context).getInt(KEY_THEME_MODE, 0)

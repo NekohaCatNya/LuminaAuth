@@ -119,6 +119,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import com.luminaauth.theme.LuminaAuthTheme
 import com.luminaauth.theme.LocalAppColors
+import com.luminaauth.plugin.IspDef
+import com.luminaauth.plugin.PluginManager
+import com.luminaauth.plugin.resolveIsp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -276,8 +279,10 @@ fun SchoolAutologinApp() {
     // ---- 应用状态 ----
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    // 运营商身份：底层固定教职工(after)，仅界面不显示选择，不允许修改
-    val isp = "after"
+    // 运营商选项完全由当前插件声明；切换插件后重新读取，选中值必须仍在该插件列表内
+    var ispOptions by remember { mutableStateOf<List<com.luminaauth.plugin.IspDef>>(emptyList()) }
+    var isp by remember { mutableStateOf(PrefUtils.getIsp(context)) }
+    var pluginTick by remember { mutableIntStateOf(0) }
     var rememberPwd by remember { mutableStateOf(false) }
     var autoAuth by remember { mutableStateOf(PrefUtils.isAutoAuthEnabled(context)) }
     var pollSec by remember { mutableFloatStateOf(PrefUtils.getPollIntervalMs(context) / 1000f) }
@@ -294,6 +299,33 @@ fun SchoolAutologinApp() {
                 username = saved[0]
                 password = saved[1]
             }
+        }
+    }
+
+    // 回到前台时重读插件：可能在高级设置里换了插件或重新导入了插件
+    val ispLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(ispLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) pluginTick++
+        }
+        ispLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { ispLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 按当前插件刷新运营商列表；保存值失效时回落到插件默认项
+    LaunchedEffect(pluginTick) {
+        val plugin = withContext(Dispatchers.IO) {
+            runCatching { PluginManager.active(context) }.getOrNull()
+        }
+        val isps = plugin?.isps ?: emptyList()
+        ispOptions = isps
+        val saved = PrefUtils.getIsp(context)
+        // 与 Service / LoginService 走同一套校准，保证界面显示的就是实际会用的
+        val resolved = plugin?.resolveIsp(saved) ?: ""
+        if (resolved != saved) PrefUtils.setIsp(context, resolved)
+        isp = resolved
+        if (isps.isNotEmpty()) {
+            LogBuffer.addDetail("UI", "isps=${isps.size} isp=${resolved.ifEmpty { "na" }}")
         }
     }
 
@@ -318,11 +350,23 @@ fun SchoolAutologinApp() {
                 0 -> LoginPage(
                     username = username,
                     password = password,
+                    isps = ispOptions,
+                    isp = isp,
                     rememberPwd = rememberPwd,
                     autoAuth = autoAuth,
                     statusText = statusText,
                     onUsernameChange = { username = it },
                     onPasswordChange = { password = it },
+                    onIspChange = { newIsp ->
+                        // 重复点当前项不算变更，别把已认证状态打回待认证
+                        if (newIsp != isp) {
+                            isp = newIsp
+                            PrefUtils.setIsp(context, newIsp)
+                            // 换了运营商等于换了账号身份，需要重新认证
+                            AuthGlobalState.setStatus(AuthStatus.NEED_AUTH)
+                            LogBuffer.addDetail("UI", "isp=$newIsp")
+                        }
+                    },
                     onRememberChange = {
                         rememberPwd = it
                         PrefUtils.setRememberPwdEnabled(context, it)
@@ -492,11 +536,14 @@ private fun toggleService(context: Context, on: Boolean) {
 private fun LoginPage(
     username: String,
     password: String,
+    isps: List<IspDef>,
+    isp: String,
     rememberPwd: Boolean,
     autoAuth: Boolean,
     statusText: String,
     onUsernameChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
+    onIspChange: (String) -> Unit,
     onRememberChange: (Boolean) -> Unit,
     onAutoAuthChange: (Boolean) -> Unit,
     onLogin: () -> Unit,
@@ -523,6 +570,15 @@ private fun LoginPage(
                     modifier = Modifier.fillMaxWidth(),
                     label = "密码",
                 )
+                if (isps.isNotEmpty()) {
+                    Spacer(Modifier.height(16.dp))
+                    PluginIspTabs(
+                        isps = isps,
+                        selectedId = isp,
+                        onSelect = onIspChange,
+                        onControlDrag = onControlDrag,
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
                 Card(Modifier.fillMaxWidth()) {
                     PreferenceSwitch(
