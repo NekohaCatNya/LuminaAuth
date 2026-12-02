@@ -33,12 +33,17 @@
 
 ## 插件 YAML 速查
 
-插件只能访问 `sandbox.hosts` 白名单内的主机。`check` / `login.steps` 推荐直接写 `request: |`，把浏览器抓到的整段 HTTP 会话粘进去；第一行是请求行，`Host` 用于补全相对路径，空行后的内容作为 body。`Host` 和 `Content-Length` 由传输层重写，其余头（包括 `Accept-Encoding`）原样发送。
+插件只能访问 `sandbox.hosts` 白名单内的主机。`check` / `login.steps` 支持两种写法：
+
+- **手写请求头（推荐）**：`method` + `url` + `headers`，自己挑要发的头，发了什么一眼能看清
+- **整段粘贴**：`request: |`，把浏览器抓到的 HTTP 会话原样贴进去，第一行是请求行，`Host` 用于补全相对路径
+
+`Host` 和 `Content-Length` 由传输层重写，其余头（包括 `Accept-Encoding`）原样发送。
 
 ```yaml
-id: drcom-default
-name: DrCOM 默认校园网认证
-version: 5
+id: campus-drcom
+name: 我的校园网认证
+version: 1
 
 timing:
   ip_poll_ms: 250
@@ -47,8 +52,9 @@ timing:
 
 network:
   ssid:
-    - ChinaNet-JLZG
-    - JLZG-5G
+    - "***"                     # 校园网 WiFi 名（隐私，示例打码）
+    - "***-5G"
+  auth_over_wifi: true
   bind_process: true
   promote_network: true
   root_set_default: true
@@ -63,8 +69,8 @@ detect:
 
 sandbox:
   hosts:
-    - 218.6.130.195:801
-    - 218.6.130.195:1333
+    - "***.***.***.***:801"     # 认证网关（隐私，示例打码）
+    - "***.***.***.***:1333"
 
 fields:
   - id: username
@@ -76,13 +82,23 @@ fields:
     type: password
     required: true
 
+# 运营商选项：id 即 ${isp} 的值；声明了就在主页显示选择栏
+isps:
+  - id: telecom
+    name: 电信
+    default: true
+  - id: mobile
+    name: 移动
+  - id: unicom
+    name: 联通
+
 check:
-  request: |
-    GET /drcom/chkstatus?callback=dr1002&jsVersion=4.X&v=3328&lang=zh HTTP/1.1
-    Host: 218.6.130.195:1333
+  method: GET
+  url: http://***.***.***.***:1333/drcom/chkstatus?callback=dr1002&jsVersion=4.X&v=3328&lang=zh
+  headers:
     User-Agent: Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36 EdgA/157.0.0.0
-    Accept: */*
-    Referer: http://218.6.130.195:1333/
+    Accept: "*/*"
+    Referer: http://***.***.***.***:1333/
     Accept-Encoding: gzip, deflate
     Accept-Language: zh-CN,zh;q=0.9
   online_when:
@@ -93,12 +109,12 @@ check:
 login:
   steps:
     - name: auth
-      request: |
-        GET /eportal/portal/login?callback=dr1003&login_method=1&user_account=%2C1%2C${username}&user_password=${password}&wlan_user_ip=${ip}&wlan_user_ipv6=&wlan_user_mac=${mac}&wlan_ac_ip=218.89.190.11&wlan_ac_name=&jsVersion=4.1.3&terminal_type=2&lang=zh-cn&v=${rand}&lang=zh HTTP/1.1
-        Host: 218.6.130.195:801
+      method: GET
+      url: http://***.***.***.***:801/eportal/portal/login?callback=dr1003&login_method=1&user_account=%2C1%2C${username}%40${isp}&user_password=${password}&wlan_user_ip=${ip}&wlan_user_ipv6=&wlan_user_mac=${mac}&wlan_ac_ip=&wlan_ac_name=&jsVersion=4.1.3&terminal_type=2&lang=zh-cn&v=${rand}&lang=zh
+      headers:
         User-Agent: Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36 EdgA/157.0.0.0
-        Accept: */*
-        Referer: http://218.6.130.195:1333/
+        Accept: "*/*"
+        Referer: http://***.***.***.***:1333/
         Accept-Encoding: gzip, deflate
         Accept-Language: zh-CN,zh;q=0.9
       success_when:
@@ -111,11 +127,15 @@ login:
         json_path: msg
 ```
 
+> 上面所有 `***` 都是打码占位：IP、WiFi 名属于隐私信息，换成你自己抓包得到的网关地址和 SSID 后再导入。
+
 字段规则：
 
 - `timing` / `detect` 可整段省略，缺省值等价旧行为；`network` 里除 `ssid` 外的策略键也都可选。
 - `ssid` 为空或整段删掉 = 不按网络名匹配，不会误触发任何 WiFi。
-- `login.steps` 至少一步；模板变量 `${username}` `${password}` `${isp}` `${ip}` `${rand}`，以及 `capture` 捕获出的变量。
+- `login.steps` 至少一步；模板变量 `${username}` `${password}` `${isp}` `${ip}` `${mac}` `${rand}`，以及 `capture` 捕获出的变量。
+- `method`/`url` 和 `request: |` 二选一，同时写会直接报错；`url` 的主机必须出现在 `sandbox.hosts` 里（含端口）。
+- `isps` 每项 `id` 是 `${isp}` 展开的值，`name` 是主页选择栏上的文字，`default` 标一项作默认；声明了就会显示选择栏（只有一项时它就是唯一身份）。
 - `success_when` 支持 `contains` / `regex` / `json.path` + `json.equals`；未知键会报错并指出具体键名。
 - YAML 只支持块格式（缩进列表/映射）；`[...]` 简单列表为兼容旧插件保留，`{...}` flow 映射不支持，请按上面的块写法。
 
