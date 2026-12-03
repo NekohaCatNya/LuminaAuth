@@ -9,6 +9,8 @@
     <!-- 安卓 10+ 读取当前 WiFi 名称（SSID）必需定位权限 -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- 安卓 13+ 扫描 WiFi 列表（getScanResults）必需；不加 neverForLocation，避免扫描结果被系统过滤 -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
     <!-- 后台读 SSID：部分 ROM 在应用退到后台后会隐藏 WiFi 名称 -->
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <!-- 申请自启动权限（电池优化豁免） -->
