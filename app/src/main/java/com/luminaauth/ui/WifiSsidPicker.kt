@@ -2,7 +2,13 @@ package com.luminaauth.ui
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +31,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +46,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -122,6 +133,8 @@ internal fun WifiSsidPickerDialog(
         show = show,
         title = "选择 WiFi",
         onDismissRequest = onDismissRequest,
+        // 确定/取消后整张卡片向下滑出，而不是瞬间消失
+        slideDownOnDismiss = true,
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
@@ -134,12 +147,11 @@ internal fun WifiSsidPickerDialog(
                     color = colorScheme.onSurfaceContainerVariant,
                 )
                 Spacer(Modifier.weight(1f))
-                // 列表右上角刷新按钮：刷新中转 Miuix 加载图标
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clickable(enabled = !loading) { refreshTick++ },
-                    contentAlignment = Alignment.Center,
+                // 列表右上角刷新按钮：miuix IconButton 自带按压反馈，刷新中换成加载图标
+                IconButton(
+                    onClick = { if (!loading) refreshTick++ },
+                    modifier = Modifier.size(36.dp),
+                    enabled = !loading,
                 ) {
                     if (loading) {
                         InfiniteProgressIndicator(
@@ -174,13 +186,41 @@ internal fun WifiSsidPickerDialog(
                     items(scanned, key = { it }) { ssid ->
                         val added = ssid in existingSet
                         val checked = added || picked.contains(ssid)
+                        val interaction = remember { MutableInteractionSource() }
+                        val pressed by interaction.collectIsPressedAsState()
+                        // 按下去是圆角高亮，不是方角 ripple
+                        val pressBg by animateColorAsState(
+                            targetValue = if (pressed && !added) {
+                                colorScheme.primary.copy(alpha = 0.10f)
+                            } else {
+                                Color.Transparent
+                            },
+                            animationSpec = tween(120),
+                            label = "ssidPress",
+                        )
+                        val pressScale by animateFloatAsState(
+                            targetValue = if (pressed && !added) 0.985f else 1f,
+                            animationSpec = tween(120),
+                            label = "ssidScale",
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = !added) {
+                                .padding(horizontal = 2.dp, vertical = 2.dp)
+                                .graphicsLayer {
+                                    scaleX = pressScale
+                                    scaleY = pressScale
+                                }
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(pressBg)
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                    enabled = !added,
+                                ) {
                                     if (picked.contains(ssid)) picked.remove(ssid) else picked.add(ssid)
                                 }
-                                .padding(vertical = 6.dp),
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Checkbox(
