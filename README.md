@@ -5,7 +5,7 @@
 插件引擎（YAML 解析、字段/键名校验、host 白名单、原始 `request: |` 拆分、模板展开、check/login 状态机、gzip 响应匹配）已整体迁移到 **C++ (`app/src/main/cpp/plugin_engine.cpp`)**；Kotlin 侧 `PluginLoader` / `PluginRuntime` 只保留 JNI 映射薄层。Compose UI 与 Android 系统组件（前台服务 `AutoLoginService`）按平台约束保留 Kotlin。
 
 - 包名 `com.luminaauth` · minSdk 29 / compileSdk 37（以 `app/build.gradle.kts` 为准）
-- 当前版本 **vc262 / 1.1.6**，固定 release 证书，支持直接覆盖升级
+- 当前版本 **vc266 / 1.1.6**，固定 release 证书，支持直接覆盖升级
 - UI：Jetpack Compose + miuix-kmp + 液态玻璃（Dock 参考 HyperIsland）
 
 ## 功能
@@ -13,6 +13,7 @@
 - **自动认证**：匹配校园网 WiFi 后自动登录，断线自动重连
 - **插件外置**：APK 不内置任何插件，`.plugin.yaml` 单独分发、随时导入
 - **SSID 由 App 管**：插件不再写死网络名，校园网 WiFi 名称在设置里配置
+- **WiFi 扫码选择**：高级设置点「选择」直接列出周围 WiFi，勾选加入列表，每 12 秒自动刷新
 - **事件驱动检测（默认）**：系统网络回调只当信号，收到后重新读取 SSID 并与目标列表核对，命中才认证；普通模式不再后台轮巡登录
 - **通知检测**：可切换为监听系统「登录到 WLAN 网络」通知触发认证
 - **增强模式**：Root / Shizuku 提权，后台检测更可靠，可一次性切换默认网络
@@ -20,11 +21,12 @@
 - **认证提速**：IP 就绪即走、250ms 轮询、通知模式跳过等待
 - **会话保活**：事件驱动模式下认证成功后才启动低频探活，不做无意义轮询
 - **液态玻璃 UI**：设置页同款玻璃顶栏、玻璃对话框、可下沉 Dock
+- **日志页**：时间 `[HH:mm:ss.SSS]`、模块名分色、错误行标红，长按可选中复制
 - **记住密码 / 主题配色 / 高刷渲染 / 崩溃日志捕获**
 
 ## 安装与首次使用
 
-1. 安装 `LuminaAuth-1.1.6-vc262-<abi>.apk`（不确定架构就装 `universal`）。
+1. 安装 `LuminaAuth-1.1.6-vc266-<abi>.apk`（不确定架构就装 `universal`）。
 2. 打开 App，授予定位（读 WiFi 名）、通知、电池优化等权限。
 3. 到「设置 → 高级设置 → 插件 → 导入插件」导入 `drcom-default.plugin.yaml`，点选为「使用中」。
 4. 在设置里填写校园网 WiFi 名称（多个用逗号分隔），然后打开「自动认证」。
@@ -165,7 +167,7 @@ ANDROID_HOME=/path/to/android-sdk \
 
 ## 日志与排错
 
-日志页：自动滚动 / 导出 / 清空，540dp 固定预览框内独立滚动。
+日志页：自动滚动 / 复制 / 导出 / 清空，540dp 固定预览框内独立滚动；正文长按可拖选复制，时间用 `[]` 框起，模块名分色、错误行标红，详细日志整体减淡。
 
 - `PLUGIN active_fallback reason=no_plugins`：还没导入插件；
 - `PLUGIN load_fail ... err=...`：插件解析失败，会写明哪个键、第几项；
