@@ -1,5 +1,8 @@
 package com.luminaauth
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -50,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import java.io.File
 import com.luminaauth.plugin.PluginLoader
 import com.luminaauth.plugin.PluginManager
@@ -64,6 +68,7 @@ import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextButton
 import com.luminaauth.ui.glass.GlassAlertDialog
+import com.luminaauth.ui.WifiSsidPickerDialog
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.icon.extended.Close
@@ -104,6 +109,20 @@ private fun AdvancedSettingsScreen(onBack: () -> Unit) {
     var customAuthUrl by rememberSaveable { mutableStateOf("") }
     var ssidList by remember { mutableStateOf(PrefUtils.getSsidList(AppContext.get()).split(",").filter { it.isNotBlank() }) }
     var showResetSsidDialog by remember { mutableStateOf(false) }
+    // 扫描选 SSID 对话框：先确认定位权限，没授权就申请
+    var showSsidPicker by remember { mutableStateOf(false) }
+    val ssidScanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        // 扫描结果以定位权限为准（安卓 13+ 还需要 NEARBY_WIFI_DEVICES，否则直接抛 SecurityException）
+        val granted = result[Manifest.permission.ACCESS_FINE_LOCATION]
+            ?: (ContextCompat.checkSelfPermission(
+                AppContext.get(), Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED)
+        if (granted) {
+            showSsidPicker = true
+        } else {
+            Toast.makeText(AppContext.get(), "需要定位权限才能扫描 WiFi 列表", Toast.LENGTH_LONG).show()
+        }
+    }
     var showResetUrlDialog by remember { mutableStateOf(false) }
     // 插件导入/解析失败的详细原因：用底部对话框完整展示，Toast 装不下多行报错
     var pluginImportError by remember { mutableStateOf<String?>(null) }
@@ -188,6 +207,20 @@ private fun AdvancedSettingsScreen(onBack: () -> Unit) {
         }
     }
 
+    // 扫描选择 WiFi：Miuix 对话框 + Miuix 勾选框，12 秒自动刷新
+    WifiSsidPickerDialog(
+        show = showSsidPicker,
+        existing = ssidList,
+        onDismissRequest = { showSsidPicker = false },
+        onConfirm = { picked ->
+            picked.forEach { PrefUtils.addSsid(AppContext.get(), it) }
+            refreshList()
+            // SSID 列表变更：重新评估当前网络
+            AuthGlobalState.setStatus(AuthStatus.NEED_AUTH)
+            showSsidPicker = false
+        },
+    )
+
     // 插件导入失败详情对话框（Miuix 原生 OverlayDialog）
     GlassAlertDialog(
         show = pluginImportError != null,
@@ -262,6 +295,27 @@ private fun AdvancedSettingsScreen(onBack: () -> Unit) {
                                         refreshList()
                                         // SSID 列表变更：重新评估当前网络（下次轮询按新列表判断）
                                         AuthGlobalState.setStatus(AuthStatus.NEED_AUTH)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ActionButton(
+                                text = "选择",
+                                color = colorScheme.primary,
+                                onClick = {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        AppContext.get(), Manifest.permission.ACCESS_FINE_LOCATION,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        showSsidPicker = true
+                                    } else {
+                                        val perms = buildList {
+                                            add(Manifest.permission.ACCESS_FINE_LOCATION)
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                                            }
+                                        }.toTypedArray()
+                                        ssidScanLauncher.launch(perms)
                                     }
                                 },
                                 modifier = Modifier.weight(1f)
