@@ -19,7 +19,8 @@ object LogBuffer {
     fun setListener(l: LogListener?) { listener = l }
 
     private fun format(tag: String, message: String): String {
-        var line = SDF.format(Date()) + " " + tag + " " + message
+        // 时间统一带方括号，UI 与导出文件保持一致
+        var line = "[" + SDF.format(Date()) + "] " + tag + " " + message
         if (line.length > MAX_LINE_LENGTH) line = line.substring(0, MAX_LINE_LENGTH)
         return line
     }
