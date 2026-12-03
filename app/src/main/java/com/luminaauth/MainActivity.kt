@@ -1,5 +1,7 @@
 package com.luminaauth
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -7,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import android.net.Uri
 import android.content.pm.PackageManager
 import android.app.ActivityManager
@@ -49,6 +52,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -103,6 +107,7 @@ import top.yukonga.miuix.kmp.icon.extended.Notes
 import top.yukonga.miuix.kmp.icon.extended.Settings as SettingsIcon
 import androidx.compose.runtime.CompositionLocalProvider
 import com.luminaauth.ui.SettingsPageGlass
+import com.luminaauth.ui.buildLogRichText
 import com.luminaauth.ui.glass.BarBackdropContent
 import com.luminaauth.ui.glass.BarBlurHost
 import androidx.compose.ui.res.painterResource
@@ -626,11 +631,25 @@ private fun LoginPage(
 private fun LogPage(logVersion: Int) {
     val context = LocalContext.current
     val onSurface = MiuixTheme.colorScheme.onSurface
+    val secondary = MiuixTheme.colorScheme.onSurfaceContainerVariant
     val boxBg = MiuixTheme.colorScheme.surfaceContainer
-    val logText = remember(logVersion) {
-        val main = LogBuffer.getAllText()
-        val detail = LogBuffer.getDetailAllText()
+    val errorColor = Color(0xFFEF4444)
+    // 主日志 / 详细日志各读一次：纯文本用于复制导出，富文本用于显示
+    val sections = remember(logVersion) {
+        LogBuffer.getAllText() to LogBuffer.getDetailAllText()
+    }
+    val logText = remember(sections) {
+        val (main, detail) = sections
         if (detail.isBlank()) main else (main + "\n" + detail)
+    }
+    val richText = remember(sections, onSurface, secondary) {
+        buildLogRichText(
+            main = sections.first,
+            detail = sections.second,
+            onSurface = onSurface,
+            secondary = secondary,
+            errorColor = errorColor,
+        )
     }
     var autoScroll by remember { mutableStateOf(true) }
     val innerScroll = rememberScrollState()
@@ -651,14 +670,19 @@ private fun LogPage(logVersion: Int) {
 
     com.luminaauth.ui.glass.CollapsingPage(title = "日志") {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ActionChip(if (autoScroll) "暂停滚动" else "自动滚动", Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionChip(if (autoScroll) "暂停滚动" else "自动滚动", Modifier.weight(1.25f)) {
                     autoScroll = !autoScroll
                 }
-                ActionChip("导出", Modifier.weight(1f)) {
+                ActionChip("复制", Modifier.weight(0.85f)) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("LuminaAuth 日志", logText))
+                    Toast.makeText(context, "日志已复制", Toast.LENGTH_SHORT).show()
+                }
+                ActionChip("导出", Modifier.weight(0.85f)) {
                     exportLauncher.launch("lumina_run_${stamp()}.log")
                 }
-                ActionChip("清空", Modifier.weight(1f)) {
+                ActionChip("清空", Modifier.weight(0.85f)) {
                     LogBuffer.clear()
                     LogBuffer.clearDetail()
                 }
@@ -679,13 +703,16 @@ private fun LogPage(logVersion: Int) {
                         .fillMaxSize()
                         .verticalScroll(innerScroll)
                 ) {
-                    Text(
-                        logText,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = onSurface
-                    )
+                    // 长按拖选，系统浮动菜单可复制/全选
+                    SelectionContainer {
+                        Text(
+                            richText,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = onSurface
+                        )
+                    }
                 }
             }
         }
