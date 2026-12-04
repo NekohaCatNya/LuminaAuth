@@ -102,10 +102,12 @@ import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Add
 import top.yukonga.miuix.kmp.icon.extended.Home
 import top.yukonga.miuix.kmp.icon.extended.Notes
 import top.yukonga.miuix.kmp.icon.extended.Settings as SettingsIcon
 import androidx.compose.runtime.CompositionLocalProvider
+import com.luminaauth.ui.PluginGenPage
 import com.luminaauth.ui.SettingsPageGlass
 import com.luminaauth.ui.buildLogRichText
 import com.luminaauth.ui.glass.BarBackdropContent
@@ -256,7 +258,7 @@ private val manualInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 fun SchoolAutologinApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val pagerState = rememberPagerState { 3 }
+    val pagerState = rememberPagerState { 4 }
     val mainPagerState = rememberMainPagerState(pagerState)
     val surfaceColor = MiuixTheme.colorScheme.surface
     // 关键：仅在设备支持 RenderEffect（Android 12+ 且 GPU 支持 RuntimeShader）时才启用 blur，
@@ -460,8 +462,9 @@ fun SchoolAutologinApp() {
                     },
                     onControlDrag = { isControlDragging = it }
                 )
-                1 -> LogPage(logVersion)
-                2 -> SettingsPageGlass(
+                1 -> PluginGenPage(onPluginSaved = { pluginTick++ })
+                2 -> LogPage(logVersion)
+                3 -> SettingsPageGlass(
                     autoAuth = autoAuth,
                     pollSec = pollSec,
                     onPollChange = { sec ->
@@ -497,6 +500,10 @@ fun SchoolAutologinApp() {
                 top.yukonga.miuix.kmp.basic.NavigationItem(
                     icon = androidx.compose.ui.graphics.vector.ImageVector.vectorResource(R.drawable.ic_cottage),
                     label = "主页",
+                ),
+                top.yukonga.miuix.kmp.basic.NavigationItem(
+                    icon = MiuixIcons.Add,
+                    label = "生成",
                 ),
                 top.yukonga.miuix.kmp.basic.NavigationItem(
                     icon = androidx.compose.ui.graphics.vector.ImageVector.vectorResource(R.drawable.ic_article),
