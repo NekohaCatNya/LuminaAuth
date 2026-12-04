@@ -126,6 +126,31 @@ object PluginManager {
         return plugin
     }
 
+    /**
+     * 保存 HAR 生成的插件文本：先交给 C++ 引擎完整校验（键名、host 白名单、步骤合法性），
+     * 通过后才落盘，避免把半成品写进插件目录。
+     */
+    fun saveGenerated(context: Context, fileName: String, text: String): Plugin {
+        val base = sanitizeFileName(fileName).let { n ->
+            if (isPluginFileName(n)) n else "$n.plugin.yaml"
+        }
+        val plugin = PluginLoader.load(text, base, PluginSource.EXTERNAL)
+        if (list(context).any { it.id == plugin.id }) {
+            throw IllegalArgumentException("插件 id 已存在：${plugin.id}")
+        }
+        val dir = externalDir(context)
+        var target = File(dir, base)
+        var suffix = 2
+        while (target.exists()) {
+            val stem = base.substringBeforeLast(".plugin.yaml").substringBeforeLast(".plugin.yml")
+            target = File(dir, "$stem-$suffix.plugin.yaml")
+            suffix++
+        }
+        target.writeText(text, Charsets.UTF_8)
+        com.luminaauth.LogBuffer.add("PLUGIN", "generate id=${plugin.id} file=${target.name}")
+        return plugin
+    }
+
     /** Delete an external plugin file. Built-in plugins cannot be deleted. */
     fun delete(context: Context, plugin: Plugin) {
         if (plugin.source != PluginSource.EXTERNAL) return
