@@ -8,6 +8,7 @@ add_library(lumina-native SHARED
     native_bridge.cpp
     native_http.cpp
     plugin_engine.cpp
+    har_generator.cpp
     log_ring_buffer.cpp
     fast_json.cpp
 )

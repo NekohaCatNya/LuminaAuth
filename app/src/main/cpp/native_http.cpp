@@ -39,13 +39,28 @@ struct UrlParts {
     std::string host;
     int port = 80;
     std::string path = "/";
+    bool https = false;
     bool ok = false;
 };
 
+static std::string toLower(std::string s);
+
 static UrlParts parseUrl(const std::string& url) {
     UrlParts p;
-    if (url.compare(0, 7, "http://") != 0) return p;
-    std::string rest = url.substr(7);
+    std::string low = toLower(url);
+    size_t prefix = 0;
+    if (low.compare(0, 8, "https://") == 0) {
+        p.https = true;
+        p.port = 443;
+        prefix = 8;
+    } else if (low.compare(0, 7, "http://") == 0) {
+        p.https = false;
+        p.port = 80;
+        prefix = 7;
+    } else {
+        return p;
+    }
+    std::string rest = url.substr(prefix);
     size_t slash = rest.find('/');
     std::string hostPort = (slash == std::string::npos) ? rest : rest.substr(0, slash);
     p.path = (slash == std::string::npos) ? "/" : rest.substr(slash);
@@ -56,7 +71,6 @@ static UrlParts parseUrl(const std::string& url) {
         p.port = atoi(hostPort.substr(colon + 1).c_str());
     } else {
         p.host = hostPort;
-        p.port = 80;
     }
     p.ok = !p.host.empty() && p.port > 0;
     return p;
@@ -269,8 +283,11 @@ HttpResult httpRequest(const std::string& method,
     HttpResult r;
     UrlParts p = parseUrl(url);
     if (!p.ok) {
-        r.error = "only_http_url";
+        r.error = "unsupported_url";
         return r;
+    }
+    if (p.https) {
+        return httpsRequestViaJava(method, url, body, referer, extraHeaders, timeoutMs);
     }
     if (timeoutMs <= 0) timeoutMs = 8000;
 

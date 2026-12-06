@@ -531,6 +531,9 @@ struct CheckDef {
     std::string method = "GET";
     std::string url;
     std::optional<std::string> onlineContains, offlineContains;
+    // 一键生成插件用 HTTP 状态码判断在线/离线：204/302 比正文关键字更稳，
+    // 也不会把登录页正文里的“登录”误当成离线。
+    std::vector<int> onlineStatus, offlineStatus;
     Headers headers;
     std::optional<std::string> body;
 };
@@ -653,9 +656,16 @@ static std::string pluginJson(const Plugin& p) {
     }
     os << "]";
     if (p.check.present) {
+        auto statusJson = [](const std::vector<int>& v) {
+            std::string s = "[";
+            for (size_t i = 0; i < v.size(); ++i) { if (i) s += ","; s += std::to_string(v[i]); }
+            return s + "]";
+        };
         os << ",\"check\":{\"method\":" << jsonStr(p.check.method) << ",\"url\":" << jsonStr(p.check.url)
            << ",\"online\":" << jsonOpt(p.check.onlineContains)
            << ",\"offline\":" << jsonOpt(p.check.offlineContains)
+           << ",\"onlineStatus\":" << statusJson(p.check.onlineStatus)
+           << ",\"offlineStatus\":" << statusJson(p.check.offlineStatus)
            << ",\"headers\":" << jsonHeaders(p.check.headers)
            << ",\"body\":" << jsonOpt(p.check.body) << "}";
     } else os << ",\"check\":null";
@@ -1149,16 +1159,71 @@ static std::vector<IspDef> readIsps(const YValue* raw) {
     return out;
 }
 
-static std::optional<std::string> simpleContains(const YValue& m, const std::string& key) {
+struct CheckMatcher {
+    std::optional<std::string> contains;
+    std::vector<int> statuses;
+};
+
+static CheckMatcher readCheckMatcher(const YValue& m, const std::string& key) {
     const YValue* raw = m.get(key);
-    if (!raw) return std::nullopt;
+    if (!raw) return {};
     if (raw->type != YValue::Type::Map) throw PluginError("check." + key + " 必须是映射");
     for (auto& kv : raw->map) {
-        if (kv.first != "contains") throw PluginError("check." + key + " 只支持 contains");
+        if (kv.first != "contains" && kv.first != "status") {
+            throw PluginError("check." + key + " 只支持 contains / status");
+        }
     }
-    auto v = strOpt(*raw, "contains", "check." + key);
-    if (!v) throw PluginError("check." + key + ".contains 不能为空");
-    return v;
+    CheckMatcher out;
+    out.contains = strOpt(*raw, "contains", "check." + key);
+    const YValue* st = raw->get("status");
+    if (st) {
+        auto add = [&](const YValue& v) {
+            int code = -1;
+            if (v.type == YValue::Type::Int) code = (int)v.integer;
+            else if (v.type == YValue::Type::Str) {
+                try { code = std::stoi(trim(v.str)); } catch (...) { code = -1; }
+            }
+            if (code < 100 || code > 599) {
+                throw PluginError("check." + key + ".status 必须是 100-599 的 HTTP 状态码");
+            }
+            out.statuses.push_back(code);
+        };
+        if (st->type == YValue::Type::Int) add(*st);
+        else if (st->type == YValue::Type::Str) {
+            // 同时支持 "204" 与 "[200, 302]" 两种写法。
+            std::string v = trim(st->str);
+            if (v.size() >= 2 && v.front() == '[' && v.back() == ']') {
+                v = v.substr(1, v.size() - 2);
+            }
+            size_t start = 0;
+            while (start <= v.size()) {
+                size_t end = v.find(',', start);
+                std::string part = trim(v.substr(start, end == std::string::npos ? std::string::npos : end - start));
+                if (!part.empty()) {
+                    YValue item; item.type = YValue::Type::Str; item.str = part;
+                    add(item);
+                }
+                if (end == std::string::npos) break;
+                start = end + 1;
+            }
+        }
+        else if (st->type == YValue::Type::List) {
+            if (st->list.empty()) throw PluginError("check." + key + ".status 不能为空数组");
+            for (const auto& v : st->list) add(v);
+        } else {
+            throw PluginError("check." + key + ".status 必须是状态码或状态码数组");
+        }
+    }
+    if (!out.contains && out.statuses.empty()) {
+        throw PluginError("check." + key + " 至少需要 contains 或 status");
+    }
+    if (!out.statuses.empty()) {
+        std::set<int> seen;
+        for (int c : out.statuses) {
+            if (!seen.insert(c).second) throw PluginError("check." + key + ".status 有重复状态码");
+        }
+    }
+    return out;
 }
 
 static std::optional<std::string> failJsonPath(const YValue& m, const std::string& where) {
@@ -1221,8 +1286,12 @@ static Plugin buildPlugin(const YValue& root) {
             p.check.headers = extra;
             p.check.body = std::nullopt;
         }
-        p.check.onlineContains = simpleContains(*check, "online_when");
-        p.check.offlineContains = simpleContains(*check, "offline_when");
+        CheckMatcher online = readCheckMatcher(*check, "online_when");
+        CheckMatcher offline = readCheckMatcher(*check, "offline_when");
+        p.check.onlineContains = online.contains;
+        p.check.offlineContains = offline.contains;
+        p.check.onlineStatus = std::move(online.statuses);
+        p.check.offlineStatus = std::move(offline.statuses);
     }
 
     const YValue* login = section(root, "login");
@@ -1683,11 +1752,6 @@ static HttpOutcome performRequest(const Plugin& p, const std::string& method,
         out.error = e.what();
         return out;
     }
-    if (startsWith(lowerAscii(url), "https://")) {
-        // 原生 socket 只实现 HTTP；HTTPS 继续由 Kotlin 的 Java 回退路径处理。
-        out.error = "native_https_unsupported";
-        return out;
-    }
     std::string hb = headerBlock(headers);
     std::string referer = headerValue(headers, "Referer");
     HttpResult r = httpRequest(method, url, body.value_or(""), referer, hb,
@@ -1720,10 +1784,18 @@ static RunResult runCheck(const Plugin& p, State& st) {
         rr.detail = rr.reason;
         return rr;
     }
-    if (contains(resp.body, p.check.onlineContains)) {
+    auto match = [&](const std::optional<std::string>& text, const std::vector<int>& statuses) {
+        if (!statuses.empty() &&
+            std::find(statuses.begin(), statuses.end(), resp.code) == statuses.end()) return false;
+        if (text && !contains(resp.body, *text)) return false;
+        return true;
+    };
+    const bool hasOnline = p.check.onlineContains.has_value() || !p.check.onlineStatus.empty();
+    const bool hasOffline = p.check.offlineContains.has_value() || !p.check.offlineStatus.empty();
+    if (hasOnline && match(p.check.onlineContains, p.check.onlineStatus)) {
         rr.outcome = "ONLINE";
         rr.reason = "online";
-    } else if (contains(resp.body, p.check.offlineContains)) {
+    } else if (hasOffline && match(p.check.offlineContains, p.check.offlineStatus)) {
         rr.outcome = "OFFLINE";
         rr.reason = "offline";
     } else {

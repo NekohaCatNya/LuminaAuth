@@ -16,8 +16,8 @@ android {
         minSdk = 29
         multiDexEnabled = true
         targetSdk = targetSdkVersion
-        versionCode = 267
-        versionName = "1.1.6"
+        versionCode = 274
+        versionName = "1.1.7"
         buildConfigField("int", "COMPILE_SDK", compileSdkVersion.toString())
 
         externalNativeBuild {

@@ -59,6 +59,8 @@ object PluginLoader {
                     url = o.optString("url"),
                     onlineContains = o.stringOrNull("online"),
                     offlineContains = o.stringOrNull("offline"),
+                    onlineStatus = ints(o.optJSONArray("onlineStatus")),
+                    offlineStatus = ints(o.optJSONArray("offlineStatus")),
                     headers = headers(o.optJSONObject("headers")),
                     body = o.stringOrNull("body"),
                 )
@@ -128,6 +130,16 @@ object PluginLoader {
         if (o == null) return emptyMap()
         val out = LinkedHashMap<String, String>()
         o.keys().forEach { k -> out[k] = o.optString(k) }
+        return out
+    }
+
+    private fun ints(a: JSONArray?): List<Int> {
+        if (a == null) return emptyList()
+        val out = ArrayList<Int>(a.length())
+        for (i in 0 until a.length()) {
+            val v = a.optInt(i, -1)
+            if (v in 100..599) out.add(v)
+        }
         return out
     }
 
