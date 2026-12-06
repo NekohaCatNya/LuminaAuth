@@ -1,10 +1,6 @@
 package com.luminaauth.ui
 
 import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,15 +26,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luminaauth.LogBuffer
 import com.luminaauth.PrefUtils
+import com.luminaauth.plugin.IspDef
 import com.luminaauth.plugin.PluginManager
 import com.luminaauth.ui.glass.CollapsingPage
 import com.luminaauth.ui.glass.GlassAlertDialog
+import com.luminaauth.ui.glass.PreferenceSwitch
 import com.luminaauth.ui.glass.SectionTitle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -56,6 +55,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 private sealed interface GenDialog {
     data class Message(val title: String, val summary: String) : GenDialog
     data class Pick(val forCheck: Boolean, val showAll: Boolean) : GenDialog
+    /** 一键解析前填写账号密码；密码只留在本次校验的内存里。 */
+    data object Credentials : GenDialog
 }
 
 @Composable
@@ -78,6 +79,14 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
     var offlineKeyword by GenSession.offlineKeyword
     var ssid by GenSession.ssid
     var pluginName by GenSession.pluginName
+    var manualUrl by GenSession.manualUrl
+    var probeSummary by GenSession.probeSummary
+    var statusCheckEnabled by GenSession.statusCheckEnabled
+    var ispChoices by GenSession.ispChoices
+    var ispInUsername by GenSession.ispInUsername
+    var validationSummary by GenSession.validationSummary
+    var ispIdDraft by remember { mutableStateOf("") }
+    var ispNameDraft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<GenDialog?>(null) }
     // 关闭时 dialog 先变 null，再用上一份内容播滑出，避免滑出过程中变成空白框
@@ -85,29 +94,37 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
     LaunchedEffect(dialog) { if (dialog != null) lastDialog = dialog }
 
     val login = analysis?.all?.firstOrNull { it.index == loginIndex }
+    val loginForBuild = login?.let {
+        HarPluginGenerator.withIspSuffix(it, userKey, ispInUsername && ispChoices.isNotEmpty())
+    }
     val check = analysis?.all?.firstOrNull { it.index == checkIndex }
+    val effectiveCheck = check?.let {
+        if (statusCheckEnabled) it else it.copy(onlineStatus = emptyList(), offlineStatus = emptyList())
+    }
 
     fun applyAutoSelection(result: HarPluginGenerator.Analysis) {
         val bestLogin = result.loginCandidates.firstOrNull()?.request
         loginIndex = bestLogin?.index ?: -1
         userKey = bestLogin?.let { HarPluginGenerator.bestUsernameKey(it) }.orEmpty()
         passKey = bestLogin?.let { HarPluginGenerator.bestPasswordKey(it) }.orEmpty()
-        successKeyword = HarPluginGenerator.detectSuccess(bestLogin?.responseText)
+        successKeyword = bestLogin?.successKeyword.orEmpty()
 
         val bestCheck = result.checkCandidates.firstOrNull {
-            it.request.index != loginIndex && it.request.scheme == "http"
+            it.request.index != loginIndex &&
+                (bestLogin == null || !HarPluginGenerator.looksLikeLogin(it.request, bestLogin))
         }?.request
-            ?: result.checkCandidates.firstOrNull { it.request.index != loginIndex }?.request
         checkIndex = bestCheck?.index ?: -1
-        val (online, offline) = HarPluginGenerator.detectOnlineOffline(bestCheck?.responseText)
-        onlineKeyword = online
-        offlineKeyword = offline
+        onlineKeyword = bestCheck?.onlineKeyword.orEmpty()
+        offlineKeyword = bestCheck?.offlineKeyword.orEmpty()
+        statusCheckEnabled = bestCheck?.onlineStatus?.isNotEmpty() == true
 
-        if (ssid.isBlank()) ssid = PrefUtils.getSsidArray(context).firstOrNull()?.trim().orEmpty()
-        pluginName = fileName.substringBeforeLast('.').ifBlank { "HAR 自动插件" }
-        pluginId = HarPluginGenerator.newId()
+        if (ssid.isBlank()) {
+            ssid = PrefUtils.getSsidArray(context).firstOrNull()?.trim().orEmpty()
+        }
+        pluginName = if (ssid.isBlank()) "校园网自动插件" else "$ssid 自动插件"
+        pluginId = HarPluginGenerator.newId(if (result.origin == "manual") "manual" else "auto")
         if (bestLogin != null && bestLogin.method == "GET" &&
-            HarPluginGenerator.bestPasswordKey(bestLogin) != null
+            bestLogin.bestPasswordKey.isNotBlank()
         ) {
             dialog = GenDialog.Message(
                 "GET 登录会暴露密码",
@@ -116,32 +133,155 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
         }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun mergeIsps(
+        auto: List<IspDef>,
+        manual: List<IspDef>,
+    ): List<IspDef> {
+        val merged = LinkedHashMap<String, IspDef>()
+        auto.forEach { merged[it.id.lowercase()] = it }
+        manual.forEach { merged.putIfAbsent(it.id.lowercase(), it) }
+        val list = merged.values.toList()
+        if (list.isEmpty()) return list
+        val firstDefault = list.firstOrNull { it.default } ?: list.first()
+        return list.map { it.copy(default = it.id == firstDefault.id) }
+    }
+
+    fun applyDiscovery(result: PortalAutoDetector.Discovery, source: String) {
+        val wasSuffix = ispInUsername
+        ssid = result.ssid.ifBlank { ssid }
+        fileName = source
+        analysis = result.analysis
+        ispChoices = mergeIsps(result.isps, ispChoices)
+        ispInUsername = result.ispInUsername || (wasSuffix && ispChoices.isNotEmpty())
+        validationSummary = ""
+        applyAutoSelection(result.analysis)
+        probeSummary = buildString {
+            append("门户：").append(safeEndpoint(result.portalUrl))
+            append("\n登录：").append(result.method).append(' ').append(safeEndpoint(result.loginUrl))
+            append("\n探测：").append(result.probeUrl)
+            append("\n在线 ").append(result.onlineStatus.joinToString("/"))
+            append(" · 离线 ").append(result.offlineStatus.joinToString("/"))
+            if (result.isps.isNotEmpty()) {
+                append("\n运营商：").append(result.isps.joinToString("/") { it.label })
+                append("（").append(result.ispSource.ifBlank { "自动识别" }).append("）")
+            }
+            if (result.ispInUsername) append("\n账号模板：带 @运营商 后缀")
+            if (result.notes.isNotEmpty()) append("\n").append(result.notes.joinToString("；"))
+        }
+        LogBuffer.add("PLUGIN", "portal detect source=$source login=${result.method} ${safeEndpoint(result.loginUrl)}")
+    }
+
+    fun runAutoDetect(loginUser: String, loginPass: String) {
+        if (busy) return
+        val priorIsps = ispChoices
+        val priorSuffix = ispInUsername
+        busy = true
         scope.launch {
-            busy = true
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val name = queryName(context, uri)
-                    val text = readText(context, uri)
-                    val a = HarPluginGenerator.analyze(text)
-                    name to a
+                    val discovery = PortalAutoDetector.discover(context)
+                    val ispId = discovery.isps.firstOrNull()?.id
+                        ?: priorIsps.firstOrNull()?.id
+                    val validation = runCatching {
+                        PortalLoginValidator.validate(
+                            context = context,
+                            discovery = discovery,
+                            username = loginUser,
+                            password = loginPass,
+                            isp = ispId,
+                            ispInUsername = discovery.ispInUsername ||
+                                (priorSuffix && ispId != null),
+                        )
+                    }.getOrNull()
+                    discovery to validation
                 }
             }
             busy = false
-            result.onSuccess { (name, a) ->
-                fileName = name
-                analysis = a
-                applyAutoSelection(a)
-                LogBuffer.add("PLUGIN", "har parsed entries=${a.entries} usable=${a.usable} login=${a.loginCandidates.size}")
-                if (a.loginCandidates.isEmpty()) {
+            result.onSuccess { (d, v) ->
+                applyDiscovery(d, "一键探测")
+                if (v != null) {
+                    if (v.isps.isNotEmpty()) ispChoices = mergeIsps(v.isps, ispChoices)
+                    if (v.successKeyword.isNotBlank()) successKeyword = v.successKeyword
+                    validationSummary = if (v.notes.isNotEmpty()) {
+                        v.notes.joinToString("\n") { "• $it" }
+                    } else buildString {
+                        if (v.wrongMessage.isNotBlank()) append("随机凭据：").append(v.wrongMessage)
+                        if (v.loginMessage.isNotBlank()) {
+                            if (isNotEmpty()) append("\n")
+                            append("正确账号：").append(v.loginMessage)
+                        }
+                    }
+                } else {
+                    validationSummary = "登录校验未执行或异常；可先保存，再回到主页测试"
+                }
+                if (validationSummary.isNotBlank()) {
+                    probeSummary = probeSummary.trimEnd() + "\n校验：" +
+                        validationSummary.replace("\n", "；")
+                }
+                val passwordWarning = (dialog as? GenDialog.Message)
+                    ?.takeIf { it.title.contains("GET 登录") }?.summary
+                val title = when {
+                    v == null -> "识别完成，登录未校验"
+                    v.fatal.isNotBlank() -> "识别完成，校验已停止"
+                    v.loginSuccess -> "识别并校验完成"
+                    else -> "识别完成，登录未通过"
+                }
+                dialog = GenDialog.Message(
+                    title,
+                    buildString {
+                        if (!passwordWarning.isNullOrBlank()) append(passwordWarning).append("\n\n")
+                        append(probeSummary)
+                        if (v?.fatal?.isNotBlank() == true) {
+                            append("\n\n").append(v.fatal)
+                        }
+                        append("\n\n生成前请核对字段映射；密码不会保存。")
+                    },
+                )
+            }.onFailure {
+                dialog = GenDialog.Message(
+                    "没有自动识别到登录页",
+                    (it.message ?: it.javaClass.simpleName) +
+                        "\n\n请确认连着校园 WiFi、当前未认证；也可以展开上面「手动填写登录地址」粘贴登录页面地址。",
+                )
+            }
+        }
+    }
+
+    fun runManualDetect() {
+        val raw = manualUrl.trim()
+        if (raw.isBlank()) {
+            dialog = GenDialog.Message("缺少地址", "先填写登录页面地址，或带 ${'$'}{username} / ${'$'}{password} 占位的完整 GET 登录接口。")
+            return
+        }
+        if (busy) return
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { PortalAutoDetector.fromManualUrl(context, raw) }
+            }
+            busy = false
+            result.onSuccess { d ->
+                applyDiscovery(d, "手动地址")
+                val passwordWarning = (dialog as? GenDialog.Message)
+                    ?.takeIf { it.title.contains("GET 登录") }?.summary
+                if (d.analysis.checkCandidates.isEmpty()) {
+                    dialog = GenDialog.Message("已解析登录", "但没有拿到检测请求；请在下面手动填写在线/离线关键字，或先保持未认证后重新探测。")
+                } else {
                     dialog = GenDialog.Message(
-                        "没认出登录请求",
-                        "已解析 ${a.usable} 条请求，但没有找到同时带账号和密码的提交。可以在「登录请求」里点「更换」，切到全部请求手动挑一条。",
+                        "地址解析完成",
+                        buildString {
+                            if (!passwordWarning.isNullOrBlank()) append(passwordWarning).append("\n\n")
+                            append("已按手动地址生成登录请求，请核对字段映射。\n\n")
+                            append(probeSummary)
+                        },
                     )
                 }
             }.onFailure {
-                dialog = GenDialog.Message("HAR 解析失败", it.message ?: it.javaClass.simpleName)
+                dialog = GenDialog.Message(
+                    "地址解析失败",
+                    (it.message ?: it.javaClass.simpleName) +
+                        "\n\n如果这是 POST 登录接口，建议直接填登录页面地址让程序解析表单。",
+                )
             }
         }
     }
@@ -149,24 +289,30 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
     val preview = remember(
         analysis, loginIndex, checkIndex, userKey, passKey,
         successKeyword, onlineKeyword, offlineKeyword, ssid, pluginName, pluginId,
+        statusCheckEnabled, ispChoices, ispInUsername,
     ) {
-        if (login == null || check == null || pluginId.isBlank()) {
+        if (loginForBuild == null || effectiveCheck == null || pluginId.isBlank()) {
             ""
         } else {
             runCatching {
                 HarPluginGenerator.buildYaml(
                     HarPluginGenerator.BuildSpec(
                         pluginId = pluginId,
-                        pluginName = pluginName.ifBlank { "HAR 自动插件" },
-                        description = "由 HAR 自动生成：$fileName",
+                        pluginName = pluginName.ifBlank { "校园网自动插件" },
+                        description = when (analysis?.origin) {
+                            "auto" -> "一键探测自动生成"
+                            "manual" -> "手动地址生成"
+                            else -> "由导入会话自动生成"
+                        },
                         ssid = ssid,
-                        login = login,
-                        check = check,
+                        login = loginForBuild,
+                        check = effectiveCheck,
                         usernameKey = userKey,
                         passwordKey = passKey,
                         successKeyword = successKeyword,
                         onlineKeyword = onlineKeyword,
                         offlineKeyword = offlineKeyword,
+                        isps = ispChoices,
                     )
                 )
             }.getOrElse { "// 预览生成失败：${it.message}" }
@@ -176,10 +322,10 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
     fun save() {
         if (busy) return
         val a = analysis
-        val l = login
-        val c = check
+        val l = loginForBuild
+        val c = effectiveCheck
         when {
-            a == null -> { dialog = GenDialog.Message("还没有导入", "先选择一个 HAR 文件。"); return }
+            a == null -> { dialog = GenDialog.Message("还没有识别", "先点「一键探测并生成」，或在下面手动填写登录地址。"); return }
             l == null -> { dialog = GenDialog.Message("缺少登录请求", "在「登录请求」里选择真正提交账号密码的那一条。"); return }
             c == null -> { dialog = GenDialog.Message("缺少检测请求", "需要一个用于判断在线状态的 GET/POST 请求。"); return }
             ssid.isBlank() -> { dialog = GenDialog.Message("缺少 SSID", "填写这个校园网的 WiFi 名称，多个用逗号分隔。"); return }
@@ -189,13 +335,20 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                 { dialog = GenDialog.Message("账号字段不存在", "选中的登录请求里没有「$userKey」这个参数，重新在字段映射里点一下。"); return }
             l.fieldPairs().none { it.key.equals(passKey, true) } ->
                 { dialog = GenDialog.Message("密码字段不存在", "选中的登录请求里没有「$passKey」这个参数，重新在字段映射里点一下。"); return }
-            onlineKeyword.isBlank() -> { dialog = GenDialog.Message("缺少在线判定", "检测响应里没找到可用的在线标志。换一条能返回在线状态的检测请求，或手动填响应里的关键字。"); return }
-            offlineKeyword.isBlank() -> { dialog = GenDialog.Message("缺少离线判定", "插件必须能区分在线和离线：检测响应里没找到离线标志。换一条检测请求，或手动填离线时响应的关键字。"); return }
-            l.scheme == "https" -> { dialog = GenDialog.Message("不支持 https", "内置 HTTP 引擎只支持 http，这条登录请求是 https，生成后无法使用。"); return }
-            c.scheme == "https" -> { dialog = GenDialog.Message("不支持 https", "检测请求是 https，换一条 http 的检测请求。"); return }
+            onlineKeyword.isBlank() && c.onlineStatus.isEmpty() ->
+                { dialog = GenDialog.Message("缺少在线判定", "检测响应里没找到在线标志，也没有 HTTP 状态码判定。填一个在线关键字，或重新探测。"); return }
+            offlineKeyword.isBlank() && c.offlineStatus.isEmpty() ->
+                { dialog = GenDialog.Message("缺少离线判定", "检测响应里没找到离线标志，也没有 HTTP 状态码判定。填一个离线关键字，或重新探测。"); return }
             l.index == c.index -> { dialog = GenDialog.Message("请求冲突", "登录请求和检测请求不能是同一条。"); return }
+            HarPluginGenerator.looksLikeLogin(c, l, userKey, passKey) -> {
+                dialog = GenDialog.Message(
+                    "检测请求复制了登录包",
+                    "检测请求不能和方法/路径/查询/请求体都相同的登录包混淆，也不能携带账号密码参数。请换一条独立的检测/心跳请求，否则插件会反复提交登录。",
+                )
+                return
+            }
         }
-        val captcha = HarPluginGenerator.captchaValue(l)
+        val captcha = l.captchaValue.ifBlank { null }
         if (captcha != null) {
             dialog = GenDialog.Message(
                 "这条登录带验证码",
@@ -217,6 +370,15 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
             }
         }
 
+        if (ispChoices.isEmpty() &&
+            l.fieldPairs().any { it.value.contains("\${isp}") }
+        ) {
+            dialog = GenDialog.Message(
+                "缺少运营商映射",
+                "登录模板里用了 \${isp}，但还没有运营商映射。先在「运营商映射」里添加一个并设为默认，再保存。",
+            )
+            return
+        }
         val warnings = HarPluginGenerator.loginConcerns(l, passKey)
         busy = true
         scope.launch {
@@ -224,17 +386,23 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                 runCatching {
                     val existing = PluginManager.list(context).map { it.id }.toSet()
                     var id = pluginId
-                    if (id.isBlank() || id in existing) id = HarPluginGenerator.newId()
+                    if (id.isBlank() || id in existing) {
+                        id = HarPluginGenerator.newId(if (a.origin == "manual") "manual" else "auto")
+                    }
                     var suffix = 2
                     while (id in existing) {
-                        id = HarPluginGenerator.newId() + "-" + suffix
+                        id = HarPluginGenerator.newId(if (a.origin == "manual") "manual" else "auto") + "-" + suffix
                         suffix++
                     }
                     val yaml = HarPluginGenerator.buildYaml(
                         HarPluginGenerator.BuildSpec(
                             pluginId = id,
-                            pluginName = pluginName.ifBlank { "HAR 自动插件" },
-                            description = "由 HAR 自动生成：$fileName",
+                            pluginName = pluginName.ifBlank { "校园网自动插件" },
+                            description = when (analysis?.origin) {
+                                "auto" -> "一键探测自动生成"
+                                "manual" -> "手动地址生成"
+                                else -> "由导入会话自动生成"
+                            },
                             ssid = ssid,
                             login = l,
                             check = c,
@@ -243,6 +411,7 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                             successKeyword = successKeyword,
                             onlineKeyword = onlineKeyword,
                             offlineKeyword = offlineKeyword,
+                            isps = ispChoices,
                         )
                     )
                     val plugin = PluginManager.saveGenerated(context, "$id.plugin.yaml", yaml)
@@ -276,11 +445,14 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                 title = when (render) {
                     is GenDialog.Message -> render.title
                     is GenDialog.Pick -> if (render.forCheck) "选择检测请求" else "选择登录请求"
+                    is GenDialog.Credentials -> "填写登录账号"
                     null -> ""
                 },
                 summary = when (render) {
                     is GenDialog.Message -> render.summary
                     is GenDialog.Pick -> "分数只作参考，点一条即选中"
+                    is GenDialog.Credentials ->
+                        "会先用一次 12 位随机凭据确认失败页，再用真实账号提交校验；密码不会保存。"
                     null -> ""
                 },
                 onDismissRequest = { dialog = null },
@@ -288,6 +460,16 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                 when (render) {
                     is GenDialog.Message -> {
                         TextButton("知道了", onClick = { dialog = null }, modifier = Modifier.fillMaxWidth())
+                    }
+                    is GenDialog.Credentials -> {
+                        CredentialPrompt(
+                            initialUser = PrefUtils.loadConfig(context)?.getOrNull(0).orEmpty(),
+                            onCancel = { dialog = null },
+                            onStart = { user, pass ->
+                                dialog = null
+                                runAutoDetect(user.trim(), pass)
+                            },
+                        )
                     }
                     is GenDialog.Pick -> {
                         val rawSource = if (render.forCheck) {
@@ -318,17 +500,17 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                                         .clickable {
                                             if (render.forCheck) {
                                                 checkIndex = req.index
-                                                val (on, off) = HarPluginGenerator.detectOnlineOffline(req.responseText)
-                                                onlineKeyword = on
-                                                offlineKeyword = off
+                                                onlineKeyword = req.onlineKeyword
+                                                offlineKeyword = req.offlineKeyword
+                                                statusCheckEnabled = req.onlineStatus.isNotEmpty()
                                             } else {
                                                 loginIndex = req.index
                                                 userKey = HarPluginGenerator.bestUsernameKey(req).orEmpty()
                                                 passKey = HarPluginGenerator.bestPasswordKey(req).orEmpty()
-                                                successKeyword = HarPluginGenerator.detectSuccess(req.responseText)
+                                                successKeyword = req.successKeyword
                                             }
                                             dialog = if (!render.forCheck && req.method == "GET" &&
-                                                HarPluginGenerator.bestPasswordKey(req) != null
+                                                req.bestPasswordKey.isNotBlank()
                                             ) {
                                                 GenDialog.Message(
                                                     "GET 登录会暴露密码",
@@ -386,35 +568,161 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
         },
     ) {
         item {
-            SectionTitle("导入")
+            SectionTitle("一键生成")
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
                     Text(
-                        "在浏览器里正常登录一次校园网，导出该会话的 HAR 文件（Chrome 开发者工具 → Network → 右键 → Save all as HAR）。",
+                        "保持连接校园 WiFi，不需要抓包。程序会探测门户跳转、解析登录表单，自动生成登录请求和在线检测。",
                         fontSize = 12.sp,
                         color = scheme.onSurfaceContainerVariant,
                     )
                     Spacer(Modifier.height(10.dp))
                     Button(
-                        onClick = { picker.launch(arrayOf("*/*")) },
+                        onClick = { dialog = GenDialog.Credentials },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColorsPrimary(),
                     ) {
-                        Text("选择 HAR 文件", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text("一键探测并生成", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
-                    if (fileName.isNotBlank()) {
+                    if (probeSummary.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(fileName, fontSize = 12.sp, color = scheme.onSurface)
+                        Text(probeSummary, fontSize = 11.sp, color = scheme.onSurfaceContainerVariant)
                     }
-                    analysis?.let { a ->
+                }
+            }
+        }
+
+        item {
+            SectionTitle("运营商映射")
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                    Text(
+                        "自动识别到的运营商可在这里增删；账号需要 @后缀 时打开下面开关，插件会生成 ${'$'}{isp} 模板并在主页显示运营商栏。",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceContainerVariant,
+                    )
+                    if (ispChoices.isEmpty()) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "共 ${a.entries} 条记录，可解析 ${a.usable} 条；登录候选 ${a.loginCandidates.size} 条，检测候选 ${a.checkCandidates.size} 条。",
+                            "未识别到运营商。可手动添加，例如 telecom / 中国电信。",
                             fontSize = 11.sp,
                             color = scheme.onSurfaceContainerVariant,
                         )
                     }
+                    ispChoices.forEachIndexed { index, item ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 6.dp),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "${item.label}  @${item.id}",
+                                    fontSize = 12.sp,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (item.default) {
+                                    Text("默认", fontSize = 10.sp, color = scheme.primary)
+                                }
+                            }
+                            if (!item.default) {
+                                TextButton(
+                                    "设为默认",
+                                    onClick = {
+                                        ispChoices = ispChoices.mapIndexed { i, e ->
+                                            e.copy(default = i == index)
+                                        }
+                                    },
+                                )
+                            }
+                            TextButton(
+                                "删除",
+                                onClick = {
+                                    val left = ispChoices.filterIndexed { i, _ -> i != index }
+                                    ispChoices = if (left.isEmpty()) left
+                                    else if (left.none { it.default }) {
+                                        listOf(left.first().copy(default = true)) + left.drop(1)
+                                    } else left
+                                    if (ispChoices.isEmpty()) ispInUsername = false
+                                },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TextField(
+                        value = ispIdDraft,
+                        onValueChange = { ispIdDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "运营商后缀（如 telecom）",
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextField(
+                        value = ispNameDraft,
+                        onValueChange = { ispNameDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "显示名称（如 中国电信）",
+                    )
+                    TextButton(
+                        "添加 / 更新映射",
+                        onClick = {
+                            val id = ispIdDraft.trim().removePrefix("@").lowercase()
+                                .replace(Regex("[^a-z0-9_-]"), "")
+                            if (id.isNotBlank()) {
+                                val name = ispNameDraft.trim().ifBlank { id }
+                                val list = ispChoices.toMutableList()
+                                val at = list.indexOfFirst { it.id.equals(id, true) }
+                                val entry = IspDef(
+                                    id, name,
+                                    default = if (at >= 0) list[at].default else list.isEmpty(),
+                                )
+                                if (at >= 0) list[at] = entry else list += entry
+                                if (list.none { it.default }) {
+                                    list[0] = list[0].copy(default = true)
+                                }
+                                ispChoices = list
+                                ispIdDraft = ""
+                                ispNameDraft = ""
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    PreferenceSwitch(
+                        title = "账号带 @运营商 后缀",
+                        summary = "例如 user_account=,1,${'$'}{username}@${'$'}{isp}；没抓到 @后缀 时默认关闭，避免改坏账号",
+                        icon = null,
+                        checked = ispInUsername,
+                        enabled = ispChoices.isNotEmpty(),
+                        onCheckedChange = { ispInUsername = it },
+                    )
+                }
+            }
+        }
+
+        item {
+            SectionTitle("手动填写登录地址")
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                    Text(
+                        "填登录页面地址会自动解析表单；也可以粘贴一条完整 GET 登录接口，账号密码可以保留抓包原值，也可以换成 \${username} / \${password} 占位。",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceContainerVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextField(
+                        value = manualUrl,
+                        onValueChange = { manualUrl = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "登录页面或登录接口 URL",
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        "解析这个地址",
+                        onClick = { runManualDetect() },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !busy,
+                    )
                 }
             }
         }
@@ -457,8 +765,8 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                         val fields = login?.fieldPairs().orEmpty()
                             .sortedByDescending {
                                 maxOf(
-                                    HarPluginGenerator.usernameScore(it.key),
-                                    HarPluginGenerator.passwordScore(it.key),
+                                    it.usernameScore,
+                                    it.passwordScore,
                                 )
                             }
                         if (fields.isEmpty()) {
@@ -477,7 +785,7 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                                 Column(Modifier.weight(1f)) {
                                     Text(f.key, fontSize = 12.sp, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        if (HarPluginGenerator.passwordScore(f.key) >= 40) "••••••"
+                                        if (f.passwordScore >= 40) "••••••"
                                         else f.value.take(28).ifBlank { "（空）" },
                                         fontSize = 10.sp,
                                         color = scheme.onSurfaceContainerVariant,
@@ -516,19 +824,39 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                             onClick = { dialog = GenDialog.Pick(forCheck = true, showAll = false) },
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        if (check != null && check.onlineStatus.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "状态码判定：在线 ${check.onlineStatus.joinToString("/")} · 离线 ${check.offlineStatus.joinToString("/")}",
+                                fontSize = 11.sp,
+                                color = scheme.onSurfaceContainerVariant,
+                            )
+                            TextButton(
+                                if (statusCheckEnabled) "改用正文关键字" else "恢复状态码判定",
+                                onClick = { statusCheckEnabled = !statusCheckEnabled },
+                            )
+                        }
                         Spacer(Modifier.height(6.dp))
                         TextField(
                             value = onlineKeyword,
                             onValueChange = { onlineKeyword = it },
                             modifier = Modifier.fillMaxWidth(),
-                            label = "在线判定包含（必填）",
+                            label = if (statusCheckEnabled && check?.onlineStatus?.isNotEmpty() == true) {
+                                "在线判定包含（状态码检测时可空）"
+                            } else {
+                                "在线判定包含（当前必填）"
+                            },
                         )
                         Spacer(Modifier.height(8.dp))
                         TextField(
                             value = offlineKeyword,
                             onValueChange = { offlineKeyword = it },
                             modifier = Modifier.fillMaxWidth(),
-                            label = "离线判定包含（必填）",
+                            label = if (statusCheckEnabled && check?.offlineStatus?.isNotEmpty() == true) {
+                                "离线判定包含（状态码检测时可空）"
+                            } else {
+                                "离线判定包含（当前必填）"
+                            },
                         )
                     }
                 }
@@ -605,7 +933,61 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
     }
 }
 
-/** HAR 生成页的跨页会话状态；进程存活期间保留，重新导入即覆盖。 */
+/** 日志/界面里不要把 query 里的密码原值显示出来。 */
+private fun safeEndpoint(url: String): String = url.replace(
+    Regex("(?i)(password|passwd|pwd|user_password|user_account)=([^&]*)"),
+    "$1=***",
+)
+
+/** 插件生成页的跨页会话状态；进程存活期间保留，重新探测即覆盖。 */
+
+@Composable
+private fun CredentialPrompt(
+    initialUser: String,
+    onCancel: () -> Unit,
+    onStart: (String, String) -> Unit,
+) {
+    var user by remember { mutableStateOf(initialUser) }
+    var pass by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            "账号只用于本次登录校验，不会写入插件或日志。若学校有连续失败锁定策略，建议先确认当前未认证后再继续。",
+            fontSize = 12.sp,
+            color = MiuixTheme.colorScheme.onSurfaceContainerVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+        TextField(
+            value = user,
+            onValueChange = { user = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = "用户名 / 学号",
+        )
+        Spacer(Modifier.height(8.dp))
+        TextField(
+            value = pass,
+            onValueChange = { pass = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = "密码",
+            visualTransformation = PasswordVisualTransformation(),
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TextButton("取消", onClick = onCancel, modifier = Modifier.weight(1f))
+            Button(
+                onClick = { onStart(user.trim(), pass) },
+                modifier = Modifier.weight(1f),
+                enabled = user.isNotBlank() && pass.isNotBlank(),
+                colors = ButtonDefaults.buttonColorsPrimary(),
+            ) {
+                Text("开始识别", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
 private object GenSession {
     val analysis = mutableStateOf<HarPluginGenerator.Analysis?>(null)
     val fileName = mutableStateOf("")
@@ -619,31 +1001,10 @@ private object GenSession {
     val offlineKeyword = mutableStateOf("")
     val ssid = mutableStateOf("")
     val pluginName = mutableStateOf("")
-}
-
-private fun queryName(context: Context, uri: Uri): String = try {
-    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-} catch (t: Throwable) {
-    null
-} ?: "imported.har"
-
-private fun readText(context: Context, uri: Uri): String {
-    val input = context.contentResolver.openInputStream(uri)
-        ?: throw IllegalArgumentException("无法打开所选文件")
-    input.use { stream ->
-        val out = java.io.ByteArrayOutputStream()
-        val buf = ByteArray(64 * 1024)
-        var total = 0
-        while (true) {
-            val n = stream.read(buf)
-            if (n < 0) break
-            total += n
-            if (total > HarPluginGenerator.MAX_HAR_BYTES) {
-                throw IllegalArgumentException("HAR 超过 24MB，先在浏览器里过滤后重新导出")
-            }
-            out.write(buf, 0, n)
-        }
-        return String(out.toByteArray(), Charsets.UTF_8).removePrefix("\uFEFF")
-    }
+    val manualUrl = mutableStateOf("")
+    val probeSummary = mutableStateOf("")
+    val statusCheckEnabled = mutableStateOf(true)
+    val ispChoices = mutableStateOf<List<IspDef>>(emptyList())
+    val ispInUsername = mutableStateOf(false)
+    val validationSummary = mutableStateOf("")
 }

@@ -2,10 +2,10 @@
 
 校园网自动登录 Android 应用。连上目标校园网 WiFi 后自动完成 Portal 认证（DrCOM / 锐捷 / 深澜 / H3C 等），不用每次手动开浏览器输账号密码。认证差异全部由 **外置 YAML 插件** 描述，插件是纯数据，不含可执行代码。
 
-插件引擎（YAML 解析、字段/键名校验、host 白名单、原始 `request: |` 拆分、模板展开、check/login 状态机、gzip 响应匹配）已整体迁移到 **C++ (`app/src/main/cpp/plugin_engine.cpp`)**；Kotlin 侧 `PluginLoader` / `PluginRuntime` 只保留 JNI 映射薄层。Compose UI 与 Android 系统组件（前台服务 `AutoLoginService`）按平台约束保留 Kotlin。
+插件引擎（YAML 解析、字段/键名校验、host 白名单、原始 `request: |` 拆分、模板展开、check/login 状态机、gzip 响应匹配）由 **C++ (`app/src/main/cpp/plugin_engine.cpp`)** 实现；Kotlin 侧 `PluginLoader` / `PluginRuntime` 只保留 JNI 映射薄层。Compose UI 与 Android 系统组件（前台服务 `AutoLoginService`）按平台约束保留 Kotlin。
 
 - 包名 `com.luminaauth` · minSdk 29 / compileSdk 37（以 `app/build.gradle.kts` 为准）
-- 当前版本 **vc267 / 1.1.6**，固定 release 证书，支持直接覆盖升级
+- 当前版本 **vc274 / 1.1.7**，固定 release 证书，支持直接覆盖升级
 - UI：Jetpack Compose + miuix-kmp + 液态玻璃（Dock 参考 HyperIsland）
 
 ## 功能
@@ -22,12 +22,15 @@
 - **会话保活**：事件驱动模式下认证成功后才启动低频探活，不做无意义轮询
 - **液态玻璃 UI**：设置页同款玻璃顶栏、玻璃对话框、可下沉 Dock
 - **日志页**：时间 `[HH:mm:ss.SSS]`、模块名分色、错误行标红，长按可选中复制
-- **HAR 生成插件**：第二页选浏览器导出的 HAR，自动打分挑出登录提交、识别账号密码字段、把请求头完整写进插件，生成后直接设为当前插件
+- **一键探测生成插件**：连着校园 WiFi 直接探测门户，自动跟随 302/JS 跳转、解析登录表单或 ePortal/DrCOM 入口，生成登录请求和在线检测；不需要抓包。点击后会要求填写一次账号密码：先用 12 位随机凭据确认失败页，再用真实账号提交一次，并用独立探测确认是否在线；密码不保存、不写日志
+- **运营商识别与手动映射**：从 SSID、门户页和账号 `@后缀` 识别电信/移动/联通/教育网等；可在生成页手动增删 ISP 映射。确认账号需要 `@运营商` 后缀时，才生成 `${isp}` 模板并显示运营商栏，避免把没有后缀的账号改坏
+- **手动登录地址**：保留登录页面/完整 GET 登录接口解析，账号密码可用 `${username}` / `${password}` 占位
+- **HTTP 状态码检测**：一键生成默认用 `generate_204` 探测（在线 204 / 离线 302 或 200），也保留正文关键字判定，可在检测请求卡片里切换
 - **记住密码 / 主题配色 / 高刷渲染 / 崩溃日志捕获**
 
 ## 安装与首次使用
 
-1. 安装 `LuminaAuth-1.1.6-vc267-<abi>.apk`（不确定架构就装 `universal`）。
+1. 安装 `LuminaAuth-1.1.7-vc274-<abi>.apk`（不确定架构就装 `universal`）。
 2. 打开 App，授予定位（读 WiFi 名）、通知、电池优化等权限。
 3. 到「设置 → 高级设置 → 插件 → 导入插件」导入 `drcom-default.plugin.yaml`，点选为「使用中」。
 4. 在设置里填写校园网 WiFi 名称（多个用逗号分隔），然后打开「自动认证」。
@@ -130,7 +133,7 @@ login:
         json_path: msg
 ```
 
-> 上面所有 `***` 都是打码占位：IP、WiFi 名属于隐私信息，换成你自己抓包得到的网关地址和 SSID 后再导入。
+> 上面所有 `***` 都是打码占位：IP、WiFi 名属于隐私信息，换成你自己网关地址和 SSID 后再保存。
 
 字段规则：
 

@@ -114,6 +114,9 @@ data class CheckDef(
     val url: String,
     val onlineContains: String?,
     val offlineContains: String?,
+    /** 一键生成的探测插件用 HTTP 状态码判断在线/离线，和 contains 为 AND 关系。 */
+    val onlineStatus: List<Int> = emptyList(),
+    val offlineStatus: List<Int> = emptyList(),
     val headers: Map<String, String> = emptyMap(),
     /** 原始 request 块里的请求体（GET 通常为空）。 */
     val body: String? = null,

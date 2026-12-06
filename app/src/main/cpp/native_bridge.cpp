@@ -6,6 +6,7 @@
 #include "fast_json.h"
 #include "native_http.h"
 #include "plugin_engine.h"
+#include "har_generator.h"
 
 #define TAG "LuminaNative"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, TAG, __VA_ARGS__)
@@ -13,13 +14,38 @@
 static lumina::LogRingBuffer* g_mainLog = nullptr;
 static lumina::LogRingBuffer* g_detailLog = nullptr;
 
+static JavaVM* g_javaVm = nullptr;
+static jclass g_httpsClass = nullptr;
+static jmethodID g_httpsMethod = nullptr;
+static const char* kHttpsMethodSig =
+    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;";
+
 extern "C" {
 
 JNIEXPORT void JNICALL
 Java_com_luminaauth_NativeBridge_nativeInit(JNIEnv* env, jclass cls) {
     if (!g_mainLog) g_mainLog = new lumina::LogRingBuffer(300);
     if (!g_detailLog) g_detailLog = new lumina::LogRingBuffer(1000);
+    env->GetJavaVM(&g_javaVm);
     LOGD("Native bridge initialized");
+}
+
+JNIEXPORT void JNICALL
+Java_com_luminaauth_NativeBridge_nativeRegisterHttpsTransport(JNIEnv* env, jclass cls, jclass clazz) {
+    if (g_httpsClass != nullptr) {
+        env->DeleteGlobalRef(g_httpsClass);
+        g_httpsClass = nullptr;
+        g_httpsMethod = nullptr;
+    }
+    if (clazz == nullptr) return;
+    g_httpsClass = (jclass)env->NewGlobalRef(clazz);
+    if (g_httpsClass == nullptr) return;
+    g_httpsMethod = env->GetStaticMethodID(g_httpsClass, "request", kHttpsMethodSig);
+    if (g_httpsMethod == nullptr) {
+        env->ExceptionClear();
+        env->DeleteGlobalRef(g_httpsClass);
+        g_httpsClass = nullptr;
+    }
 }
 
 JNIEXPORT void JNICALL
@@ -110,6 +136,38 @@ Java_com_luminaauth_NativeBridge_nativeSetBindIface(JNIEnv* env, jclass cls, jst
     env->ReleaseStringUTFChars(iface, ciface);
 }
 
+// HAR / 小黄鸟原始会话解析与插件生成：解析、打分、字段识别、YAML 全在 C++。
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeHarAnalyze(JNIEnv* env, jclass cls,
+                                                  jstring raw, jboolean rawOnly) {
+    const char* c = env->GetStringUTFChars(raw, nullptr);
+    std::string json = lumina::harAnalyzeJson(std::string(c), rawOnly == JNI_TRUE);
+    env->ReleaseStringUTFChars(raw, c);
+    return env->NewStringUTF(json.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeHarCheckFromPlugin(JNIEnv* env, jclass cls,
+                                                          jstring checkJson,
+                                                          jstring globalHeadersJson) {
+    const char* cc = env->GetStringUTFChars(checkJson, nullptr);
+    const char* cg = (globalHeadersJson != nullptr)
+                         ? env->GetStringUTFChars(globalHeadersJson, nullptr) : "{}";
+    std::string json = lumina::harCheckFromPluginJson(std::string(cc), std::string(cg));
+    env->ReleaseStringUTFChars(checkJson, cc);
+    if (globalHeadersJson != nullptr) env->ReleaseStringUTFChars(globalHeadersJson, cg);
+    return env->NewStringUTF(json.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeHarBuildYaml(JNIEnv* env, jclass cls,
+                                                    jstring specJson) {
+    const char* c = env->GetStringUTFChars(specJson, nullptr);
+    std::string json = lumina::harBuildYamlJson(std::string(c));
+    env->ReleaseStringUTFChars(specJson, c);
+    return env->NewStringUTF(json.c_str());
+}
+
 // 把响应体转义成 JSON 字符串字面量（引号、反斜杠、换行、控制字符）
 static std::string jsonEscape(const std::string& in) {
     std::string out;
@@ -165,3 +223,84 @@ Java_com_luminaauth_NativeBridge_nativeHttpRequest(JNIEnv* env, jclass cls,
 }
 
 }
+
+namespace lumina {
+
+static std::string jstringToStd(JNIEnv* env, jstring value) {
+    if (value == nullptr) return "";
+    const char* chars = env->GetStringUTFChars(value, nullptr);
+    if (chars == nullptr) return "";
+    std::string out(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return out;
+}
+
+bool httpsTransportAvailable() {
+    return g_javaVm != nullptr && g_httpsClass != nullptr && g_httpsMethod != nullptr;
+}
+
+HttpResult httpsRequestViaJava(const std::string& method,
+                               const std::string& url,
+                               const std::string& body,
+                               const std::string& referer,
+                               const std::string& extraHeaders,
+                               int timeoutMs) {
+    HttpResult r;
+    if (!httpsTransportAvailable()) {
+        r.error = "https_transport_unavailable";
+        return r;
+    }
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    jint state = g_javaVm->GetEnv((void**)&env, JNI_VERSION_1_6);
+    if (state == JNI_EDETACHED) {
+        if (g_javaVm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+            r.error = "https_jni_attach_failed";
+            return r;
+        }
+        attached = true;
+    } else if (state != JNI_OK || env == nullptr) {
+        r.error = "https_jni_env_failed";
+        return r;
+    }
+
+    jstring jm = env->NewStringUTF(method.c_str());
+    jstring ju = env->NewStringUTF(url.c_str());
+    jstring jb = body.empty() ? nullptr : env->NewStringUTF(body.c_str());
+    jstring jr = referer.empty() ? nullptr : env->NewStringUTF(referer.c_str());
+    jstring jh = extraHeaders.empty() ? nullptr : env->NewStringUTF(extraHeaders.c_str());
+    auto result = (jstring)env->CallStaticObjectMethod(g_httpsClass, g_httpsMethod,
+                                                       jm, ju, jb, jr, jh, (jint)timeoutMs);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        r.error = "https_java_exception";
+    } else if (result == nullptr) {
+        r.error = "https_empty_result";
+    } else {
+        std::string encoded = jstringToStd(env, result);
+        if (encoded.rfind("OK\n", 0) == 0) {
+            size_t nl = encoded.find('\n', 3);
+            if (nl == std::string::npos) {
+                r.error = "https_bad_result";
+            } else {
+                r.code = std::atoi(encoded.substr(3, nl - 3).c_str());
+                r.body = encoded.substr(nl + 1);
+            }
+        } else if (encoded.rfind("ERR\n", 0) == 0) {
+            r.error = encoded.substr(4);
+            if (r.error.empty()) r.error = "https_request_failed";
+        } else {
+            r.error = "https_bad_result";
+        }
+    }
+    env->DeleteLocalRef(jm);
+    env->DeleteLocalRef(ju);
+    if (jb != nullptr) env->DeleteLocalRef(jb);
+    if (jr != nullptr) env->DeleteLocalRef(jr);
+    if (jh != nullptr) env->DeleteLocalRef(jh);
+    if (result != nullptr) env->DeleteLocalRef(result);
+    if (attached) g_javaVm->DetachCurrentThread();
+    return r;
+}
+
+} // namespace lumina

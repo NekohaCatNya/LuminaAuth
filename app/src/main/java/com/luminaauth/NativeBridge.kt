@@ -1,5 +1,7 @@
 package com.luminaauth
 
+import com.luminaauth.plugin.HttpsTransport
+
 object NativeBridge {
     private var sNativeAvailable = false
 
@@ -7,6 +9,7 @@ object NativeBridge {
         try {
             System.loadLibrary("lumina-native")
             nativeInit()
+            runCatching { nativeRegisterHttpsTransport(HttpsTransport::class.java) }
             sNativeAvailable = true
         } catch (_: UnsatisfiedLinkError) {
             sNativeAvailable = false
@@ -17,6 +20,7 @@ object NativeBridge {
     fun isNativeAvailable(): Boolean = sNativeAvailable
 
     @JvmStatic external fun nativeInit()
+    @JvmStatic external fun nativeRegisterHttpsTransport(clazz: Class<*>)
     @JvmStatic external fun nativeAddLog(line: String, isDetail: Boolean)
     @JvmStatic external fun nativeGetAllText(isDetail: Boolean): String
     @JvmStatic external fun nativeClear(isDetail: Boolean)
@@ -36,4 +40,9 @@ object NativeBridge {
     @JvmStatic external fun nativeTcpPing(host: String, port: Int): Boolean
     @JvmStatic external fun nativeResolveHost(host: String): String
     @JvmStatic external fun nativeSetBindIface(iface: String): Unit
+
+    /** HAR / 小黄鸟原始会话：解析、打分、字段识别、YAML 生成全部在 C++。 */
+    @JvmStatic external fun nativeHarAnalyze(raw: String, rawOnly: Boolean): String
+    @JvmStatic external fun nativeHarCheckFromPlugin(checkJson: String, globalHeadersJson: String): String
+    @JvmStatic external fun nativeHarBuildYaml(specJson: String): String
 }
