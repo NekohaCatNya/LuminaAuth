@@ -51,6 +51,61 @@ private fun logMessageColor(message: String, normal: Color, error: Color): Color
     return if (LOG_ERROR_HINTS.any { lower.contains(it) }) error else normal
 }
 
+/**
+ * 单行日志的着色。日志页按行放进 LazyColumn，只给当前可见的行建 AnnotatedString，
+ * 不再一次性排版整份日志。
+ */
+fun buildLogLine(
+    raw: String,
+    onSurface: Color,
+    secondary: Color,
+    errorColor: Color,
+    dim: Boolean,
+): AnnotatedString = buildAnnotatedString {
+    appendLogLine(
+        raw = raw,
+        timeColor = secondary,
+        messageColor = if (dim) onSurface.copy(alpha = 0.62f) else onSurface,
+        errorColor = if (dim) errorColor.copy(alpha = 0.85f) else errorColor,
+        dim = dim,
+    )
+}
+
+private fun AnnotatedString.Builder.appendLogLine(
+    raw: String,
+    timeColor: Color,
+    messageColor: Color,
+    errorColor: Color,
+    dim: Boolean,
+) {
+    val match = LOG_LINE_REGEX.find(raw)
+    if (match == null) {
+        withStyle(SpanStyle(color = timeColor.copy(alpha = if (dim) 0.5f else 0.72f))) {
+            append(raw)
+        }
+        return
+    }
+    val (time, tag, message) = match.destructured
+    withStyle(SpanStyle(color = timeColor.copy(alpha = if (dim) 0.6f else 0.9f))) {
+        append("[")
+        append(time)
+        append("]")
+    }
+    append(' ')
+    withStyle(
+        SpanStyle(
+            color = logTagColor(tag).copy(alpha = if (dim) 0.55f else 1f),
+            fontWeight = FontWeight.SemiBold,
+        )
+    ) {
+        append(tag)
+    }
+    append(' ')
+    withStyle(SpanStyle(color = logMessageColor(message, messageColor, errorColor))) {
+        append(message)
+    }
+}
+
 private fun AnnotatedString.Builder.appendLogSection(
     text: String,
     timeColor: Color,
@@ -58,34 +113,11 @@ private fun AnnotatedString.Builder.appendLogSection(
     errorColor: Color,
     dim: Boolean,
 ) {
+    var first = true
     text.lineSequence().forEach { raw ->
-        if (length > 0) append('\n')
-        val match = LOG_LINE_REGEX.find(raw)
-        if (match == null) {
-            withStyle(SpanStyle(color = timeColor.copy(alpha = if (dim) 0.5f else 0.72f))) {
-                append(raw)
-            }
-            return@forEach
-        }
-        val (time, tag, message) = match.destructured
-        withStyle(SpanStyle(color = timeColor.copy(alpha = if (dim) 0.6f else 0.9f))) {
-            append("[")
-            append(time)
-            append("]")
-        }
-        append(' ')
-        withStyle(
-            SpanStyle(
-                color = logTagColor(tag).copy(alpha = if (dim) 0.55f else 1f),
-                fontWeight = FontWeight.SemiBold,
-            )
-        ) {
-            append(tag)
-        }
-        append(' ')
-        withStyle(SpanStyle(color = logMessageColor(message, messageColor, errorColor))) {
-            append(message)
-        }
+        if (!first) append('\n')
+        first = false
+        appendLogLine(raw, timeColor, messageColor, errorColor, dim)
     }
 }
 

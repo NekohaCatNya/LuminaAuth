@@ -59,7 +59,7 @@ class AutoLoginService : Service() {
         private var lastSeenTarget = false
         private const val LOGIN_COOLDOWN_MS = 20000
 
-        private var instance: AutoLoginService? = null
+        @Volatile private var instance: AutoLoginService? = null
 
         private const val ACTION_LOGIN_RESULT = "com.schoolautologin.LOGIN_RESULT"
         private const val EXTRA_SUCCESS = "success"
@@ -166,6 +166,7 @@ class AutoLoginService : Service() {
 
     private var bgThread: HandlerThread? = null
     private var handler: Handler? = null
+    @Volatile private var destroyed = false
 
     private var lastPollInTarget = false
     private var lastWifiOn = false
@@ -204,6 +205,7 @@ class AutoLoginService : Service() {
     }
 
     private val pollTask: Runnable = Runnable {
+        if (destroyed) return@Runnable
         // 事件驱动模式不跑轮询；万一被旧路径 post 进来也立刻退出
         if (isEventDriven()) return@Runnable
         var nextInterval = computeSlowPollInterval()
@@ -350,6 +352,7 @@ class AutoLoginService : Service() {
      * 每次执行前都要重新读一遍 SSID 并确认仍在目标列表里。
      */
     private val keepAliveTask: Runnable = Runnable {
+        if (destroyed) return@Runnable
         if (!isEventDriven()) return@Runnable
         if (!PrefUtils.isAutoAuthEnabled(this)) return@Runnable
         if (AuthGlobalState.currentStatus != AuthStatus.AUTH_SUCCESS) {
@@ -390,6 +393,7 @@ class AutoLoginService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        destroyed = false
         instance = this
         AppContext.attach(this)
         bgThread = HandlerThread("autologin-poll").also { it.start() }
@@ -514,14 +518,16 @@ class AutoLoginService : Service() {
     }
 
     override fun onDestroy() {
-        instance = null
+        destroyed = true
+        if (instance === this) instance = null
         LogBuffer.add("SVC", "stop")
         try { unregisterReceiver(networkReceiver) } catch (_: Exception) {}
         unregisterNetworkCallback()
         try { NetworkChannel.unbindProcess() } catch (_: Throwable) {}
-        handler?.removeCallbacks(pollTask)
-        handler?.removeCallbacks(keepAliveTask)
+        // 先清空队列，避免 quitSafely 继续执行已排队的轮询/事件任务。
+        handler?.removeCallbacksAndMessages(null)
         bgThread?.quitSafely()
+        handler = null
         bgThread = null
         super.onDestroy()
     }
@@ -608,6 +614,7 @@ class AutoLoginService : Service() {
      * 依次过滤：自动认证开关、插件有效性、认证进行中、成功冷却、WiFi 状态、SSID 可读性、目标列表。
      */
     private fun eventCheck(reason: String) {
+        if (destroyed) return
         if (!isEventDriven()) return
         if (!PrefUtils.isAutoAuthEnabled(this)) {
             eventRetryCount = 0

@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
@@ -20,6 +22,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.layout.PaddingValues
@@ -109,7 +112,7 @@ import top.yukonga.miuix.kmp.icon.extended.Settings as SettingsIcon
 import androidx.compose.runtime.CompositionLocalProvider
 import com.luminaauth.ui.PluginGenPage
 import com.luminaauth.ui.SettingsPageGlass
-import com.luminaauth.ui.buildLogRichText
+import com.luminaauth.ui.buildLogLine
 import com.luminaauth.ui.glass.BarBackdropContent
 import com.luminaauth.ui.glass.BarBlurHost
 import androidx.compose.ui.res.painterResource
@@ -132,6 +135,7 @@ import com.luminaauth.plugin.resolveIsp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -294,7 +298,7 @@ fun SchoolAutologinApp() {
     var autoAuth by remember { mutableStateOf(PrefUtils.isAutoAuthEnabled(context)) }
     var pollSec by remember { mutableFloatStateOf(PrefUtils.getPollIntervalMs(context) / 1000f) }
     var statusText by remember { mutableStateOf("状态：未登录") }
-    var logVersion by remember { mutableIntStateOf(0) }
+    val uiHandler = remember { Handler(Looper.getMainLooper()) }
     var isControlDragging by remember { mutableStateOf(false) }
 
     // 恢复保存的配置：先读记住密码开关，再决定是否加载配置
@@ -334,13 +338,6 @@ fun SchoolAutologinApp() {
         if (isps.isNotEmpty()) {
             LogBuffer.addDetail("UI", "isps=${isps.size} isp=${resolved.ifEmpty { "na" }}")
         }
-    }
-
-    // 日志监听
-    LaunchedEffect(logVersion) {
-        LogBuffer.setListener(object : LogBuffer.LogListener {
-            override fun onLogUpdated() { logVersion++ }
-        })
     }
 
     BarBlurHost(enabled = blurSupported && isRuntimeShaderSupported(), liquidGlassEnabled = true) {
@@ -419,7 +416,7 @@ fun SchoolAutologinApp() {
                                             + " iface=${iface.ifEmpty { "na" }}")
                                     val ip = LoginService.getLocalIPv4(context)
                                     if (ip == null) {
-                                        statusText = "无法获取本机 IP，请连接 Wi-Fi"
+                                        uiHandler.post { statusText = "无法获取本机 IP，请连接 Wi-Fi" }
                                         LogBuffer.addDetail("AUTH", "manual ip=na")
                                     } else {
                                         var status = LoginService.checkNetworkStatus(ip)
@@ -433,13 +430,15 @@ fun SchoolAutologinApp() {
                                             LogBuffer.addDetail("AUTH", "manual retry chk=$status iface=${iface2.ifEmpty { "na" }}")
                                         }
                                         if ("online" == status) {
-                                            statusText = "已在线，无需登录"
+                                            uiHandler.post { statusText = "已在线，无需登录" }
                                             AuthGlobalState.setStatus(AuthStatus.AUTH_SUCCESS)
                                             LogBuffer.addDetail("AUTH", "manual already_online submit=0")
                                             LogBuffer.add("AUTH", "manual login=skip reason=online")
                                         } else if ("offline" == status) {
                                             val r = LoginService.doLogin(username, password, isp, ip)
-                                            statusText = if (r.success) "登录成功" else "登录失败: " + r.message
+                                            uiHandler.post {
+                                                statusText = if (r.success) "登录成功" else "登录失败: " + r.message
+                                            }
                                             AuthGlobalState.setStatus(
                                                 if (r.success) AuthStatus.AUTH_SUCCESS else AuthStatus.NEED_AUTH
                                             )
@@ -447,12 +446,12 @@ fun SchoolAutologinApp() {
                                             LogBuffer.addDetail("AUTH", "manual login=$result")
                                             LogBuffer.add("AUTH", "manual login=$result")
                                         } else {
-                                            statusText = "网络不可达"
+                                            uiHandler.post { statusText = "网络不可达" }
                                             LogBuffer.addDetail("AUTH", "manual chk=unreachable")
                                         }
                                     }
                                 } catch (e: Exception) {
-                                    statusText = "异常: " + e.message
+                                    uiHandler.post { statusText = "异常: " + e.message }
                                     LogBuffer.addDetail("AUTH", "manual err=" + e.message)
                                 } finally {
                                     manualInFlight.set(false)
@@ -463,7 +462,7 @@ fun SchoolAutologinApp() {
                     onControlDrag = { isControlDragging = it }
                 )
                 1 -> PluginGenPage(onPluginSaved = { pluginTick++ })
-                2 -> LogPage(logVersion)
+                2 -> LogPage()
                 3 -> SettingsPageGlass(
                     autoAuth = autoAuth,
                     pollSec = pollSec,
@@ -634,34 +633,145 @@ private fun LoginPage(
     }
 }
 
+/** 复制/导出时才读取完整日志；界面刷新只取尾部。 */
+private fun fullLogText(): String {
+    val main = LogBuffer.getAllText()
+    val detail = LogBuffer.getDetailAllText()
+    return if (detail.isBlank()) main else (main + "\n" + detail)
+}
+
+private const val LOG_MAIN_CACHE_LINES = 300
+private const val LOG_DETAIL_CACHE_LINES = 200
+private const val LOG_INITIAL_VISIBLE_LINES = 100
+private const val LOG_PAGE_STEP = 100
+
+/** 一条日志在界面上的最小模型；详细日志只影响颜色，不再拼成一整段富文本。 */
+private data class LogPageLine(val text: String, val detail: Boolean)
+
+/**
+ * 主日志在下、详细日志在上（reverseLayout 时主日志最新在底部）。
+ * 两类日志相加最多 500 条，和原生环形缓冲容量保持一致。
+ */
+private fun loadLogPageLines(): List<LogPageLine> {
+    val main = LogBuffer.getTailText(false, LOG_MAIN_CACHE_LINES)
+        .lineSequence()
+        .filter { it.isNotEmpty() }
+        .map { LogPageLine(it, detail = false) }
+        .toList()
+    val detail = LogBuffer.getTailText(true, LOG_DETAIL_CACHE_LINES)
+        .lineSequence()
+        .filter { it.isNotEmpty() }
+        .map { LogPageLine(it, detail = true) }
+        .toList()
+    val chronological = buildList {
+        addAll(detail)
+        if (detail.isNotEmpty() && main.isNotEmpty()) {
+            add(LogPageLine("──── 详细日志 ────", detail = true))
+        }
+        addAll(main)
+    }
+    // 最新的一批日志放列表前面，LazyColumn reverseLayout 从底部开始显示。
+    return chronological.asReversed()
+}
+
 @Composable
-private fun LogPage(logVersion: Int) {
+private fun LogPage() {
     val context = LocalContext.current
     val onSurface = MiuixTheme.colorScheme.onSurface
     val secondary = MiuixTheme.colorScheme.onSurfaceContainerVariant
     val boxBg = MiuixTheme.colorScheme.surfaceContainer
     val errorColor = Color(0xFFEF4444)
-    // 主日志 / 详细日志各读一次：纯文本用于复制导出，富文本用于显示
-    val sections = remember(logVersion) {
-        LogBuffer.getAllText() to LogBuffer.getDetailAllText()
+    var logVersion by remember { mutableIntStateOf(0) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val refreshPending = remember { AtomicBoolean(false) }
+    val disposed = remember { AtomicBoolean(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // 日志监听只跟随日志页生命周期：离开本页/退到后台立刻解绑，避免后台轮询日志
+    // 持续驱动 Compose 重组，也避免把已销毁的 Activity/Composition 留在监听器里。
+    DisposableEffect(lifecycleOwner) {
+        disposed.set(false)
+        val refresh = Runnable {
+            refreshPending.set(false)
+            if (!disposed.get()) logVersion++
+        }
+        val listener = object : LogBuffer.LogListener {
+            override fun onLogUpdated() {
+                if (disposed.get()) return
+                // 日志可能来自后台服务线程；合并到主线程并限制刷新频率。
+                if (refreshPending.compareAndSet(false, true)) {
+                    mainHandler.postDelayed(refresh, 300)
+                }
+            }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    LogBuffer.setListener(listener)
+                    // 后台期间日志仍在累积；回来先取一次最新内容，不用等下一条日志。
+                    logVersion++
+                }
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> {
+                    LogBuffer.clearListener(listener)
+                    mainHandler.removeCallbacks(refresh)
+                    refreshPending.set(false)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            LogBuffer.setListener(listener)
+        }
+        onDispose {
+            disposed.set(true)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            LogBuffer.clearListener(listener)
+            mainHandler.removeCallbacks(refresh)
+            refreshPending.set(false)
+        }
     }
-    val logText = remember(sections) {
-        val (main, detail) = sections
-        if (detail.isBlank()) main else (main + "\n" + detail)
-    }
-    val richText = remember(sections, onSurface, secondary) {
-        buildLogRichText(
-            main = sections.first,
-            detail = sections.second,
-            onSurface = onSurface,
-            secondary = secondary,
-            errorColor = errorColor,
-        )
-    }
+
+    // 日志页不再按整份文本 Composable：只保留最多 500 行快照，首屏暴露 100 行，
+    // 向上翻到边界再追加 100 行；LazyColumn 自动销毁离开视口的行。
+    var logLines by remember { mutableStateOf<List<LogPageLine>>(emptyList()) }
+    var visibleCount by remember { mutableIntStateOf(LOG_INITIAL_VISIBLE_LINES) }
+    var hasLoaded by remember { mutableStateOf(false) }
     var autoScroll by remember { mutableStateOf(true) }
-    val innerScroll = rememberScrollState()
+    val listState = rememberLazyListState()
+
     LaunchedEffect(logVersion, autoScroll) {
-        if (autoScroll) innerScroll.scrollTo(innerScroll.maxValue)
+        val oldSize = logLines.size
+        val next = withContext(Dispatchers.Default) { loadLogPageLines() }
+        logLines = next
+        hasLoaded = true
+        if (autoScroll) {
+            visibleCount = minOf(LOG_INITIAL_VISIBLE_LINES, next.size)
+        } else {
+            // 暂停滚动时保留已经加载的窗口范围，不因为新日志到来把旧行丢掉。
+            val added = (next.size - oldSize).coerceAtLeast(0)
+            visibleCount = (visibleCount + added).coerceIn(0, next.size)
+        }
+    }
+
+    // 等新的列表完成一次布局后再贴底，避免 scrollToItem 在旧列表上执行成空操作。
+    LaunchedEffect(logLines, autoScroll) {
+        if (autoScroll && logLines.isNotEmpty()) listState.scrollToItem(0)
+    }
+
+    val visibleLines = remember(logLines, visibleCount) {
+        logLines.take(visibleCount.coerceAtMost(logLines.size))
+    }
+
+    // 反向列表的末尾就是更早的日志；滑到末尾附近时再追加一页。
+    LaunchedEffect(listState, visibleCount, logLines.size) {
+        if (visibleCount >= logLines.size) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .collect { last ->
+                if (last >= visibleCount - 2 && visibleCount < logLines.size) {
+                    visibleCount = minOf(visibleCount + LOG_PAGE_STEP, logLines.size)
+                }
+            }
     }
 
     fun stamp(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -673,7 +783,7 @@ private fun LogPage(logVersion: Int) {
     }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri -> if (uri != null) writeTo(uri, logText) }
+    ) { uri -> if (uri != null) writeTo(uri, fullLogText()) }
 
     com.luminaauth.ui.glass.CollapsingPage(title = "日志") {
         item {
@@ -683,20 +793,19 @@ private fun LogPage(logVersion: Int) {
                 }
                 ActionChip("复制", Modifier.weight(0.85f)) {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("LuminaAuth 日志", logText))
+                    cm?.setPrimaryClip(ClipData.newPlainText("LuminaAuth 日志", fullLogText()))
                     Toast.makeText(context, "日志已复制", Toast.LENGTH_SHORT).show()
                 }
                 ActionChip("导出", Modifier.weight(0.85f)) {
                     exportLauncher.launch("lumina_run_${stamp()}.log")
                 }
                 ActionChip("清空", Modifier.weight(0.85f)) {
-                    LogBuffer.clear()
-                    LogBuffer.clearDetail()
+                    LogBuffer.clearAll()
                 }
             }
         }
         item {
-            // 固定预览框，内部独立滚动
+            // 固定预览框；内部是真正的懒加载列表，而不是一整块 Text 的嵌套滚动。
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -705,20 +814,54 @@ private fun LogPage(logVersion: Int) {
                     .background(boxBg)
                     .padding(12.dp)
             ) {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(innerScroll)
-                ) {
-                    // 长按拖选，系统浮动菜单可复制/全选
-                    SelectionContainer {
-                        Text(
-                            richText,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = onSurface
-                        )
+                when {
+                    !hasLoaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("正在加载日志…", fontSize = 12.sp, color = secondary)
+                    }
+                    logLines.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("暂无日志", fontSize = 12.sp, color = secondary)
+                    }
+                    else -> LazyColumn(
+                        state = listState,
+                        reverseLayout = true,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                    ) {
+                        items(visibleLines) { line ->
+                            val text = remember(
+                                line.text, line.detail, onSurface, secondary, errorColor,
+                            ) {
+                                buildLogLine(
+                                    raw = line.text,
+                                    onSurface = onSurface,
+                                    secondary = secondary,
+                                    errorColor = errorColor,
+                                    dim = line.detail,
+                                )
+                            }
+                            SelectionContainer {
+                                Text(
+                                    text,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = onSurface,
+                                )
+                            }
+                        }
+                        item(key = "log_window_status") {
+                            Text(
+                                if (visibleLines.size < logLines.size) {
+                                    "已加载 ${visibleLines.size}/${logLines.size} 条 · 向上滑动加载更早"
+                                } else {
+                                    "已加载全部 ${logLines.size} 条"
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                                fontSize = 10.sp,
+                                color = secondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 }
             }

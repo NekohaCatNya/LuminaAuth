@@ -28,6 +28,21 @@ std::string LogRingBuffer::getAllText() const {
     return out;
 }
 
+std::string LogRingBuffer::getTailText(size_t maxLines) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (maxLines == 0 || m_count == 0) return {};
+    const size_t n = maxLines < m_count ? maxLines : m_count;
+    const size_t oldest = (m_count == m_capacity) ? m_head : 0;
+    const size_t start = (oldest + (m_count - n)) % m_capacity;
+    std::string out;
+    out.reserve(n * 128);
+    for (size_t i = 0; i < n; i++) {
+        out += m_buf[(start + i) % m_capacity];
+        out += '\n';
+    }
+    return out;
+}
+
 void LogRingBuffer::clear() {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_head = 0;

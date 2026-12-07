@@ -11,6 +11,10 @@
 #define TAG "LuminaNative"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, TAG, __VA_ARGS__)
 
+// 主日志 + 详细日志合计最多 500 条；超出后由环形缓冲覆盖最旧的一条。
+static constexpr size_t kMainLogCapacity = 300;
+static constexpr size_t kDetailLogCapacity = 200;
+
 static lumina::LogRingBuffer* g_mainLog = nullptr;
 static lumina::LogRingBuffer* g_detailLog = nullptr;
 
@@ -24,8 +28,8 @@ extern "C" {
 
 JNIEXPORT void JNICALL
 Java_com_luminaauth_NativeBridge_nativeInit(JNIEnv* env, jclass cls) {
-    if (!g_mainLog) g_mainLog = new lumina::LogRingBuffer(300);
-    if (!g_detailLog) g_detailLog = new lumina::LogRingBuffer(1000);
+    if (!g_mainLog) g_mainLog = new lumina::LogRingBuffer(kMainLogCapacity);
+    if (!g_detailLog) g_detailLog = new lumina::LogRingBuffer(kDetailLogCapacity);
     env->GetJavaVM(&g_javaVm);
     LOGD("Native bridge initialized");
 }
@@ -66,6 +70,18 @@ Java_com_luminaauth_NativeBridge_nativeGetAllText(JNIEnv* env, jclass cls, jbool
         out = g_detailLog->getAllText();
     } else {
         out = g_mainLog->getAllText();
+    }
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeGetTailText(JNIEnv* env, jclass cls, jboolean isDetail, jint maxLines) {
+    std::string out;
+    const size_t limit = maxLines > 0 ? static_cast<size_t>(maxLines) : 0;
+    if (isDetail) {
+        out = g_detailLog->getTailText(limit);
+    } else {
+        out = g_mainLog->getTailText(limit);
     }
     return env->NewStringUTF(out.c_str());
 }
