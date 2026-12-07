@@ -11,6 +11,8 @@ public:
 
     void push(const std::string& line);
     std::string getAllText() const;
+    /** 只复制最后 maxLines 行，供日志页增量刷新，避免每次刷新复制整份环形缓冲。 */
+    std::string getTailText(size_t maxLines) const;
     void clear();
     size_t size() const;
 

@@ -1,6 +1,7 @@
 package com.luminaauth.ui
 
 import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -23,7 +27,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -40,6 +47,7 @@ import com.luminaauth.ui.glass.GlassAlertDialog
 import com.luminaauth.ui.glass.PreferenceSwitch
 import com.luminaauth.ui.glass.SectionTitle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Button
@@ -88,6 +96,8 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
     var ispIdDraft by remember { mutableStateOf("") }
     var ispNameDraft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    // 识别成功后默认收起备用入口，避免整页一上来就被 URL 输入框占空间。
+    var manualExpanded by remember(analysis == null) { mutableStateOf(analysis == null) }
     var dialog by remember { mutableStateOf<GenDialog?>(null) }
     // 关闭时 dialog 先变 null，再用上一份内容播滑出，避免滑出过程中变成空白框
     var lastDialog by remember { mutableStateOf<GenDialog?>(null) }
@@ -286,39 +296,6 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
         }
     }
 
-    val preview = remember(
-        analysis, loginIndex, checkIndex, userKey, passKey,
-        successKeyword, onlineKeyword, offlineKeyword, ssid, pluginName, pluginId,
-        statusCheckEnabled, ispChoices, ispInUsername,
-    ) {
-        if (loginForBuild == null || effectiveCheck == null || pluginId.isBlank()) {
-            ""
-        } else {
-            runCatching {
-                HarPluginGenerator.buildYaml(
-                    HarPluginGenerator.BuildSpec(
-                        pluginId = pluginId,
-                        pluginName = pluginName.ifBlank { "校园网自动插件" },
-                        description = when (analysis?.origin) {
-                            "auto" -> "一键探测自动生成"
-                            "manual" -> "手动地址生成"
-                            else -> "由导入会话自动生成"
-                        },
-                        ssid = ssid,
-                        login = loginForBuild,
-                        check = effectiveCheck,
-                        usernameKey = userKey,
-                        passwordKey = passKey,
-                        successKeyword = successKeyword,
-                        onlineKeyword = onlineKeyword,
-                        offlineKeyword = offlineKeyword,
-                        isps = ispChoices,
-                    )
-                )
-            }.getOrElse { "// 预览生成失败：${it.message}" }
-        }
-    }
-
     fun save() {
         if (busy) return
         val a = analysis
@@ -326,15 +303,15 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
         val c = effectiveCheck
         when {
             a == null -> { dialog = GenDialog.Message("还没有识别", "先点「一键探测并生成」，或在下面手动填写登录地址。"); return }
-            l == null -> { dialog = GenDialog.Message("缺少登录请求", "在「登录请求」里选择真正提交账号密码的那一条。"); return }
+            l == null -> { dialog = GenDialog.Message("缺少登录请求", "在「登录配置」里选择真正提交账号密码的那一条。"); return }
             c == null -> { dialog = GenDialog.Message("缺少检测请求", "需要一个用于判断在线状态的 GET/POST 请求。"); return }
             ssid.isBlank() -> { dialog = GenDialog.Message("缺少 SSID", "填写这个校园网的 WiFi 名称，多个用逗号分隔。"); return }
-            userKey.isBlank() || passKey.isBlank() -> { dialog = GenDialog.Message("字段没对上", "在「字段映射」里指定哪个参数是账号、哪个是密码。"); return }
+            userKey.isBlank() || passKey.isBlank() -> { dialog = GenDialog.Message("字段没对上", "在「登录配置」的字段映射里指定哪个参数是账号、哪个是密码。"); return }
             userKey.equals(passKey, true) -> { dialog = GenDialog.Message("字段冲突", "账号和密码不能是同一个参数。"); return }
             l.fieldPairs().none { it.key.equals(userKey, true) } ->
-                { dialog = GenDialog.Message("账号字段不存在", "选中的登录请求里没有「$userKey」这个参数，重新在字段映射里点一下。"); return }
+                { dialog = GenDialog.Message("账号字段不存在", "选中的登录请求里没有「$userKey」这个参数，重新在「登录配置」的字段映射里点一下。"); return }
             l.fieldPairs().none { it.key.equals(passKey, true) } ->
-                { dialog = GenDialog.Message("密码字段不存在", "选中的登录请求里没有「$passKey」这个参数，重新在字段映射里点一下。"); return }
+                { dialog = GenDialog.Message("密码字段不存在", "选中的登录请求里没有「$passKey」这个参数，重新在「登录配置」的字段映射里点一下。"); return }
             onlineKeyword.isBlank() && c.onlineStatus.isEmpty() ->
                 { dialog = GenDialog.Message("缺少在线判定", "检测响应里没找到在线标志，也没有 HTTP 状态码判定。填一个在线关键字，或重新探测。"); return }
             offlineKeyword.isBlank() && c.offlineStatus.isEmpty() ->
@@ -472,31 +449,43 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                         )
                     }
                     is GenDialog.Pick -> {
-                        val rawSource = if (render.forCheck) {
-                            if (render.showAll) analysis?.all.orEmpty()
-                            else analysis?.checkCandidates?.map { it.request }.orEmpty()
-                        } else {
-                            if (render.showAll) analysis?.all.orEmpty()
-                            else analysis?.loginCandidates?.map { it.request }.orEmpty()
-                        }
-                        // “全部请求”按相关度排，避免真正的登录请求排在 80 条之后根本翻不到
-                        val source = if (render.showAll) {
-                            rawSource.sortedByDescending {
-                                if (render.forCheck) HarPluginGenerator.checkScore(it)
-                                else HarPluginGenerator.loginScore(it)
+                        // 只在弹窗参数或会话变化时重排；LazyColumn 只组合可见行。
+                        val analysisToken = analysis?.let { System.identityHashCode(it) } ?: 0
+                        val source = remember(analysisToken, render.forCheck, render.showAll) {
+                            val raw = if (render.forCheck) {
+                                if (render.showAll) analysis?.all.orEmpty()
+                                else analysis?.checkCandidates?.map { it.request }.orEmpty()
+                            } else {
+                                if (render.showAll) analysis?.all.orEmpty()
+                                else analysis?.loginCandidates?.map { it.request }.orEmpty()
                             }
-                        } else rawSource
-                        Column(
+                            // “全部请求”按相关度排，避免真正的登录请求排在 80 条之后根本翻不到
+                            if (render.showAll) {
+                                raw.sortedByDescending {
+                                    if (render.forCheck) HarPluginGenerator.checkScore(it)
+                                    else HarPluginGenerator.loginScore(it)
+                                }
+                            } else raw
+                        }.take(80)
+                        LazyColumn(
                             Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 340.dp)
-                                .verticalScroll(rememberScrollState()),
+                                .heightIn(max = 340.dp),
                         ) {
-                            source.take(80).forEach { req ->
-                                val selected = if (render.forCheck) req.index == checkIndex else req.index == loginIndex
+                            items(source) { req ->
+                                val selected = if (render.forCheck) {
+                                    req.index == checkIndex
+                                } else {
+                                    req.index == loginIndex
+                                }
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (selected) scheme.primary.copy(alpha = 0.08f)
+                                            else Color.Transparent,
+                                        )
                                         .clickable {
                                             if (render.forCheck) {
                                                 checkIndex = req.index
@@ -538,11 +527,13 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                                 }
                             }
                             if (source.isEmpty()) {
-                                Text(
-                                    "这里没有可选项，试试「显示全部请求」。",
-                                    fontSize = 12.sp,
-                                    color = scheme.onSurfaceContainerVariant,
-                                )
+                                item {
+                                    Text(
+                                        "这里没有可选项，试试「显示全部请求」。",
+                                        fontSize = 12.sp,
+                                        color = scheme.onSurfaceContainerVariant,
+                                    )
+                                }
                             }
                         }
                         Row(
@@ -585,9 +576,27 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                     ) {
                         Text("一键探测并生成", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
+                    if (busy) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            InfiniteProgressIndicator(Modifier.size(16.dp), color = scheme.primary)
+                            Spacer(Modifier.size(8.dp))
+                            Text("正在处理…", fontSize = 12.sp, color = scheme.onSurfaceContainerVariant)
+                        }
+                    }
                     if (probeSummary.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(probeSummary, fontSize = 11.sp, color = scheme.onSurfaceContainerVariant)
+                        Spacer(Modifier.height(10.dp))
+                        SectionDivider()
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            probeSummary,
+                            fontSize = 11.sp,
+                            lineHeight = 17.sp,
+                            color = scheme.onSurfaceContainerVariant,
+                        )
                     }
                 }
             }
@@ -602,68 +611,99 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                         fontSize = 12.sp,
                         color = scheme.onSurfaceContainerVariant,
                     )
+                    Spacer(Modifier.height(10.dp))
                     if (ispChoices.isEmpty()) {
-                        Spacer(Modifier.height(6.dp))
                         Text(
                             "未识别到运营商。可手动添加，例如 telecom / 中国电信。",
                             fontSize = 11.sp,
                             color = scheme.onSurfaceContainerVariant,
                         )
-                    }
-                    ispChoices.forEachIndexed { index, item ->
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 6.dp),
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "${item.label}  @${item.id}",
-                                    fontSize = 12.sp,
-                                    color = scheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (item.default) {
-                                    Text("默认", fontSize = 10.sp, color = scheme.primary)
-                                }
+                    } else {
+                        ispChoices.forEachIndexed { index, item ->
+                            if (index > 0) {
+                                Spacer(Modifier.height(5.dp))
+                                SectionDivider()
                             }
-                            if (!item.default) {
-                                TextButton(
-                                    "设为默认",
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        item.label,
+                                        fontSize = 13.sp,
+                                        color = scheme.onSurface,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "@${item.id}",
+                                        fontSize = 10.sp,
+                                        color = scheme.onSurfaceContainerVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (item.default) {
+                                    Text(
+                                        "默认",
+                                        fontSize = 10.sp,
+                                        color = scheme.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(scheme.primary.copy(alpha = 0.10f))
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                } else {
+                                    SmallAction(
+                                        "设为默认",
+                                        onClick = {
+                                            ispChoices = ispChoices.mapIndexed { i, e ->
+                                                e.copy(default = i == index)
+                                            }
+                                        },
+                                    )
+                                }
+                                Spacer(Modifier.size(6.dp))
+                                SmallAction(
+                                    "删除",
+                                    destructive = true,
                                     onClick = {
-                                        ispChoices = ispChoices.mapIndexed { i, e ->
-                                            e.copy(default = i == index)
-                                        }
+                                        val left = ispChoices.filterIndexed { i, _ -> i != index }
+                                        ispChoices = if (left.isEmpty()) left
+                                        else if (left.none { it.default }) {
+                                            listOf(left.first().copy(default = true)) + left.drop(1)
+                                        } else left
+                                        if (ispChoices.isEmpty()) ispInUsername = false
                                     },
                                 )
                             }
-                            TextButton(
-                                "删除",
-                                onClick = {
-                                    val left = ispChoices.filterIndexed { i, _ -> i != index }
-                                    ispChoices = if (left.isEmpty()) left
-                                    else if (left.none { it.default }) {
-                                        listOf(left.first().copy(default = true)) + left.drop(1)
-                                    } else left
-                                    if (ispChoices.isEmpty()) ispInUsername = false
-                                },
-                            )
                         }
                     }
+                    Spacer(Modifier.height(12.dp))
+                    SectionDivider()
+                    Spacer(Modifier.height(10.dp))
+                    Text("手动添加 / 更新", fontSize = 11.sp, color = scheme.onSurfaceContainerVariant)
                     Spacer(Modifier.height(8.dp))
+                    Text("后缀", fontSize = 11.sp, color = scheme.onSurface)
+                    Spacer(Modifier.height(4.dp))
                     TextField(
                         value = ispIdDraft,
                         onValueChange = { ispIdDraft = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = "运营商后缀（如 telecom）",
+                        label = "如 telecom",
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text("显示名", fontSize = 11.sp, color = scheme.onSurface)
+                    Spacer(Modifier.height(4.dp))
                     TextField(
                         value = ispNameDraft,
                         onValueChange = { ispNameDraft = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = "显示名称（如 中国电信）",
+                        label = "如 中国电信",
                     )
+                    Spacer(Modifier.height(4.dp))
                     TextButton(
                         "添加 / 更新映射",
                         onClick = {
@@ -688,6 +728,8 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Spacer(Modifier.height(6.dp))
+                    SectionDivider()
                     PreferenceSwitch(
                         title = "账号带 @运营商 后缀",
                         summary = "例如 user_account=,1,${'$'}{username}@${'$'}{isp}；没抓到 @后缀 时默认关闭，避免改坏账号",
@@ -704,103 +746,113 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
             SectionTitle("手动填写登录地址")
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                    Text(
-                        "填登录页面地址会自动解析表单；也可以粘贴一条完整 GET 登录接口，账号密码可以保留抓包原值，也可以换成 \${username} / \${password} 占位。",
-                        fontSize = 12.sp,
-                        color = scheme.onSurfaceContainerVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    TextField(
-                        value = manualUrl,
-                        onValueChange = { manualUrl = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = "登录页面或登录接口 URL",
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(
-                        "解析这个地址",
-                        onClick = { runManualDetect() },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !busy,
-                    )
-                }
-            }
-        }
-
-        if (busy) {
-            item {
-                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    InfiniteProgressIndicator(Modifier.size(16.dp), color = scheme.primary)
-                    Text(" 正在处理…", fontSize = 12.sp, color = scheme.onSurfaceContainerVariant)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (manualExpanded) "填写登录页或完整 GET 登录接口" else "备用方式：登录页解析 / 手动接口",
+                                fontSize = 12.sp,
+                                color = scheme.onSurface,
+                            )
+                            if (!manualExpanded) {
+                                Text(
+                                    "已经自动识别时可以不用填。",
+                                    fontSize = 10.sp,
+                                    color = scheme.onSurfaceContainerVariant,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.size(8.dp))
+                        SmallAction(
+                            if (manualExpanded) "收起" else "展开",
+                            onClick = { manualExpanded = !manualExpanded },
+                        )
+                    }
+                    if (manualExpanded) {
+                        Spacer(Modifier.height(10.dp))
+                        SectionDivider()
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "填登录页面地址会自动解析表单；也可以粘贴一条完整 GET 登录接口，账号密码可以保留抓包原值，也可以换成 \${username} / \${password} 占位。",
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceContainerVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        TextField(
+                            value = manualUrl,
+                            onValueChange = { manualUrl = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = "登录页面或登录接口 URL",
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(
+                            "解析这个地址",
+                            onClick = { runManualDetect() },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                        )
+                    }
                 }
             }
         }
 
         if (analysis != null) {
             item {
-                SectionTitle("登录请求")
+                SectionTitle("登录配置")
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                        Text(
-                            login?.let { "${it.method} ${it.host}${it.path}" } ?: "未选择",
-                            fontSize = 12.sp,
-                            color = scheme.onSurface,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
+                        RequestSummary(
+                            method = login?.method,
+                            endpoint = login?.let { it.host + it.path },
+                            index = login?.index ?: -1,
+                            actionLabel = if (login == null) "选择" else "更换",
+                            onAction = { dialog = GenDialog.Pick(forCheck = false, showAll = false) },
                         )
-                        Spacer(Modifier.height(6.dp))
-                        TextButton(
-                            "更换（${if (login == null) "当前未选" else "已选 #${login.index}"}）",
-                            onClick = { dialog = GenDialog.Pick(forCheck = false, showAll = false) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-
-            item {
-                SectionTitle("字段映射")
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
                         val fields = login?.fieldPairs().orEmpty()
                             .sortedByDescending {
-                                maxOf(
-                                    it.usernameScore,
-                                    it.passwordScore,
+                                maxOf(it.usernameScore, it.passwordScore)
+                            }
+                        when {
+                            login == null -> {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    "还没有选择登录请求；点右侧「选择」从识别结果里挑一条真正提交账号密码的请求。",
+                                    fontSize = 11.sp,
+                                    color = scheme.onSurfaceContainerVariant,
                                 )
                             }
-                        if (fields.isEmpty()) {
-                            Text(
-                                "这条请求没有可映射的参数，换一条带账号密码的请求。",
-                                fontSize = 12.sp,
-                                color = scheme.onSurfaceContainerVariant,
-                                modifier = Modifier.padding(vertical = 8.dp),
-                            )
-                        }
-                        fields.take(14).forEach { f ->
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(f.key, fontSize = 12.sp, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        if (f.passwordScore >= 40) "••••••"
+                            fields.isEmpty() -> {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    "这条请求没有可映射的参数，换一条带账号密码的请求。",
+                                    fontSize = 11.sp,
+                                    color = scheme.onSurfaceContainerVariant,
+                                )
+                            }
+                            else -> {
+                                Spacer(Modifier.height(12.dp))
+                                SectionDivider()
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    "字段映射",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.onSurface,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                fields.take(14).forEach { f ->
+                                    FieldMappingRow(
+                                        key = f.key,
+                                        displayValue = if (f.passwordScore >= 40) "••••••"
                                         else f.value.take(28).ifBlank { "（空）" },
-                                        fontSize = 10.sp,
-                                        color = scheme.onSurfaceContainerVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        userSelected = userKey.equals(f.key, true),
+                                        passSelected = passKey.equals(f.key, true),
+                                        onUser = { userKey = f.key },
+                                        onPass = { passKey = f.key },
                                     )
                                 }
-                                TextButton(
-                                    if (userKey.equals(f.key, true)) "账号✓" else "设为账号",
-                                    onClick = { userKey = f.key },
-                                )
-                                TextButton(
-                                    if (passKey.equals(f.key, true)) "密码✓" else "设为密码",
-                                    onClick = { passKey = f.key },
-                                )
                             }
                         }
                     }
@@ -808,56 +860,75 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
             }
 
             item {
-                SectionTitle("检测请求")
+                SectionTitle("检测配置")
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                        Text(
-                            check?.let { "${it.method} ${it.host}${it.path}" } ?: "未选择（缺少它插件无法判断在线状态）",
-                            fontSize = 12.sp,
-                            color = scheme.onSurface,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
+                        RequestSummary(
+                            method = check?.method,
+                            endpoint = check?.let { it.host + it.path },
+                            index = check?.index ?: -1,
+                            actionLabel = if (check == null) "选择" else "更换",
+                            onAction = { dialog = GenDialog.Pick(forCheck = true, showAll = false) },
                         )
-                        Spacer(Modifier.height(6.dp))
-                        TextButton(
-                            "更换检测请求",
-                            onClick = { dialog = GenDialog.Pick(forCheck = true, showAll = false) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (check != null && check.onlineStatus.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
+                        if (check == null) {
+                            Spacer(Modifier.height(10.dp))
                             Text(
-                                "状态码判定：在线 ${check.onlineStatus.joinToString("/")} · 离线 ${check.offlineStatus.joinToString("/")}",
+                                "缺少检测请求，插件无法判断在线状态；请选择一条独立的 GET/心跳请求。",
                                 fontSize = 11.sp,
                                 color = scheme.onSurfaceContainerVariant,
                             )
-                            TextButton(
-                                if (statusCheckEnabled) "改用正文关键字" else "恢复状态码判定",
-                                onClick = { statusCheckEnabled = !statusCheckEnabled },
+                        } else {
+                            if (check.onlineStatus.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "状态码判定",
+                                            fontSize = 11.sp,
+                                            color = scheme.onSurface,
+                                        )
+                                        Text(
+                                            "在线 ${check.onlineStatus.joinToString("/")} · 离线 ${check.offlineStatus.joinToString("/")}",
+                                            fontSize = 10.sp,
+                                            color = scheme.onSurfaceContainerVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    SmallAction(
+                                        if (statusCheckEnabled) "改关键字" else "恢复状态码",
+                                        onClick = { statusCheckEnabled = !statusCheckEnabled },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            SectionDivider()
+                            Spacer(Modifier.height(10.dp))
+                            TextField(
+                                value = onlineKeyword,
+                                onValueChange = { onlineKeyword = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = if (statusCheckEnabled && check.onlineStatus.isNotEmpty()) {
+                                    "在线判定包含（状态码检测时可空）"
+                                } else {
+                                    "在线判定包含（当前必填）"
+                                },
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            TextField(
+                                value = offlineKeyword,
+                                onValueChange = { offlineKeyword = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = if (statusCheckEnabled && check.offlineStatus.isNotEmpty()) {
+                                    "离线判定包含（状态码检测时可空）"
+                                } else {
+                                    "离线判定包含（当前必填）"
+                                },
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        TextField(
-                            value = onlineKeyword,
-                            onValueChange = { onlineKeyword = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = if (statusCheckEnabled && check?.onlineStatus?.isNotEmpty() == true) {
-                                "在线判定包含（状态码检测时可空）"
-                            } else {
-                                "在线判定包含（当前必填）"
-                            },
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        TextField(
-                            value = offlineKeyword,
-                            onValueChange = { offlineKeyword = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = if (statusCheckEnabled && check?.offlineStatus?.isNotEmpty() == true) {
-                                "离线判定包含（状态码检测时可空）"
-                            } else {
-                                "离线判定包含（当前必填）"
-                            },
-                        )
                     }
                 }
             }
@@ -872,14 +943,14 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                             modifier = Modifier.fillMaxWidth(),
                             label = "校园网 SSID",
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         TextField(
                             value = pluginName,
                             onValueChange = { pluginName = it },
                             modifier = Modifier.fillMaxWidth(),
                             label = "插件名称",
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         TextField(
                             value = successKeyword,
                             onValueChange = { successKeyword = it },
@@ -892,29 +963,7 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
 
             item {
                 SectionTitle("YAML 预览")
-                Card(Modifier.fillMaxWidth()) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp)
-                            .verticalScroll(rememberScrollState())
-                            .padding(14.dp),
-                    ) {
-                        if (preview.isBlank()) {
-                            Text("选好登录 / 检测请求后这里生成 YAML。", fontSize = 12.sp, color = scheme.onSurfaceContainerVariant)
-                        } else {
-                            SelectionContainer {
-                                Text(
-                                    preview,
-                                    fontSize = 10.sp,
-                                    lineHeight = 14.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = scheme.onSurface,
-                                )
-                            }
-                        }
-                    }
-                }
+                YamlPreviewCard()
             }
 
             item {
@@ -930,6 +979,266 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
         }
 
         item { Spacer(Modifier.height(120.dp)) }
+    }
+}
+
+
+@Composable
+private fun SectionDivider() {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+    )
+}
+
+@Composable
+private fun SmallAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    destructive: Boolean = false,
+) {
+    val scheme = MiuixTheme.colorScheme
+    val accent = if (destructive) Color(0xFFEF4444) else scheme.primary
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(accent.copy(alpha = 0.10f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 10.sp, color = accent, maxLines = 1)
+    }
+}
+
+/** 登录/检测请求摘要：方法徽标 + endpoint，右侧只保留一个紧凑动作。 */
+@Composable
+private fun RequestSummary(
+    method: String?,
+    endpoint: String?,
+    index: Int,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    val scheme = MiuixTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Column(Modifier.weight(1f)) {
+            if (method.isNullOrBlank() || endpoint.isNullOrBlank()) {
+                Text(
+                    "还没有选择请求",
+                    fontSize = 13.sp,
+                    color = scheme.onSurfaceContainerVariant,
+                )
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        method,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(scheme.primary.copy(alpha = 0.12f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        "#${if (index >= 0) index else "?"}",
+                        fontSize = 10.sp,
+                        color = scheme.onSurfaceContainerVariant,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    endpoint,
+                    fontSize = 12.sp,
+                    color = scheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.size(8.dp))
+        SmallAction(actionLabel, onClick = onAction)
+    }
+}
+
+@Composable
+private fun FieldMappingRow(
+    key: String,
+    displayValue: String,
+    userSelected: Boolean,
+    passSelected: Boolean,
+    onUser: () -> Unit,
+    onPass: () -> Unit,
+) {
+    val scheme = MiuixTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                key,
+                fontSize = 12.sp,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                displayValue,
+                fontSize = 10.sp,
+                color = scheme.onSurfaceContainerVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.size(6.dp))
+        MappingChip("账号", selected = userSelected, onClick = onUser)
+        Spacer(Modifier.size(4.dp))
+        MappingChip("密码", selected = passSelected, onClick = onPass)
+    }
+}
+
+@Composable
+private fun MappingChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MiuixTheme.colorScheme
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (selected) scheme.primary.copy(alpha = 0.16f)
+                else scheme.surfaceContainer,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            fontSize = 10.sp,
+            color = if (selected) scheme.primary else scheme.onSurfaceContainerVariant,
+        )
+    }
+}
+
+/**
+ * YAML 预览独立成子组合：预览依赖 ssid/节点名/关键字等大量状态，
+ * 放在页面根部会让每次输入都重组整页；这里只让预览卡片自己重组，
+ * 并在 220ms 防抖后把 buildYaml 放到 Default 线程。
+ */
+@Composable
+private fun YamlPreviewCard() {
+    val scheme = MiuixTheme.colorScheme
+    var analysis by GenSession.analysis
+    var loginIndex by GenSession.loginIndex
+    var checkIndex by GenSession.checkIndex
+    var userKey by GenSession.userKey
+    var passKey by GenSession.passKey
+    var successKeyword by GenSession.successKeyword
+    var onlineKeyword by GenSession.onlineKeyword
+    var offlineKeyword by GenSession.offlineKeyword
+    var ssid by GenSession.ssid
+    var pluginName by GenSession.pluginName
+    var pluginId by GenSession.pluginId
+    var statusCheckEnabled by GenSession.statusCheckEnabled
+    var ispChoices by GenSession.ispChoices
+    var ispInUsername by GenSession.ispInUsername
+    var preview by remember { mutableStateOf("") }
+    var building by remember { mutableStateOf(false) }
+    // Analysis 内含几十条请求和响应文本，直接作为 key 会做深比较；
+    // 这里用对象身份作为“换了一份分析结果”的信号，避免预览刷新时反复遍历大对象。
+    val analysisToken = analysis?.let { System.identityHashCode(it) } ?: 0
+
+    LaunchedEffect(
+        analysisToken, loginIndex, checkIndex, userKey, passKey,
+        successKeyword, onlineKeyword, offlineKeyword, ssid, pluginName, pluginId,
+        statusCheckEnabled, ispChoices, ispInUsername,
+    ) {
+        val a = analysis
+        val login = a?.all?.firstOrNull { it.index == loginIndex }
+        val check = a?.all?.firstOrNull { it.index == checkIndex }
+        if (login == null || check == null || pluginId.isBlank()) {
+            building = false
+            preview = ""
+            return@LaunchedEffect
+        }
+        building = true
+        delay(220)
+        val loginForBuild = HarPluginGenerator.withIspSuffix(
+            login,
+            userKey,
+            ispInUsername && ispChoices.isNotEmpty(),
+        )
+        val effectiveCheck = if (statusCheckEnabled) check else check.copy(
+            onlineStatus = emptyList(),
+            offlineStatus = emptyList(),
+        )
+        preview = withContext(Dispatchers.Default) {
+            runCatching {
+                HarPluginGenerator.buildYaml(
+                    HarPluginGenerator.BuildSpec(
+                        pluginId = pluginId,
+                        pluginName = pluginName.ifBlank { "校园网自动插件" },
+                        description = when (a.origin) {
+                            "auto" -> "一键探测自动生成"
+                            "manual" -> "手动地址生成"
+                            else -> "由导入会话自动生成"
+                        },
+                        ssid = ssid,
+                        login = loginForBuild,
+                        check = effectiveCheck,
+                        usernameKey = userKey,
+                        passwordKey = passKey,
+                        successKeyword = successKeyword,
+                        onlineKeyword = onlineKeyword,
+                        offlineKeyword = offlineKeyword,
+                        isps = ispChoices,
+                    )
+                )
+            }.getOrElse { "// 预览生成失败：${it.message}" }
+        }
+        building = false
+    }
+
+    Card(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 220.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+        ) {
+            when {
+                preview.isNotBlank() -> {
+                    SelectionContainer {
+                        Text(
+                            preview,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = scheme.onSurface,
+                        )
+                    }
+                }
+                building -> Text(
+                    "正在生成预览…",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceContainerVariant,
+                )
+                else -> Text(
+                    "选好登录 / 检测请求后这里生成 YAML。",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceContainerVariant,
+                )
+            }
+        }
     }
 }
 

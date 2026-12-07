@@ -23,6 +23,7 @@ object NativeBridge {
     @JvmStatic external fun nativeRegisterHttpsTransport(clazz: Class<*>)
     @JvmStatic external fun nativeAddLog(line: String, isDetail: Boolean)
     @JvmStatic external fun nativeGetAllText(isDetail: Boolean): String
+    @JvmStatic external fun nativeGetTailText(isDetail: Boolean, maxLines: Int): String
     @JvmStatic external fun nativeClear(isDetail: Boolean)
     @JvmStatic external fun nativeParseDrcom(body: String): String
     /**
