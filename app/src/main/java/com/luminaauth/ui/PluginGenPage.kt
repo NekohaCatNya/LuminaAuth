@@ -141,6 +141,10 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                     ?: error("无法打开所选位置")
                 out.use { it.write(SessionCapture.toHar().toByteArray(Charsets.UTF_8)) }
             }
+            if (result.isSuccess) {
+                // 已落盘就不再在内存里留一份：常驻服务进程不该长期持有 HAR 副本
+                runCatching { SessionCapture.reset("saved") }
+            }
             dialog = if (result.isSuccess) {
                 GenDialog.SessionSaved
             } else {

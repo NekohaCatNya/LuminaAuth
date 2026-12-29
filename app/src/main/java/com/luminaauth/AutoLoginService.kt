@@ -60,6 +60,8 @@ class AutoLoginService : Service() {
         private const val LOGIN_COOLDOWN_MS = 20000
 
         @Volatile private var instance: AutoLoginService? = null
+        @Volatile private var channelCreated = false
+        @Volatile private var lastStatusKey: String? = null
 
         private const val ACTION_LOGIN_RESULT = "com.schoolautologin.LOGIN_RESULT"
         private const val EXTRA_SUCCESS = "success"
@@ -88,18 +90,22 @@ class AutoLoginService : Service() {
 
         @JvmStatic
         fun updateStatus(context: Context, title: String, text: String) {
+            // 认证轮询会反复刷新同一段文案，内容没变就不要重建 Notification
+            val key = title + "|" + text
+            if (key == lastStatusKey) return
+            lastStatusKey = key
             try {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !channelCreated) {
                     val channel = NotificationChannel(CHANNEL_ID, "校园网自动认证服务", NotificationManager.IMPORTANCE_LOW)
                     channel.setShowBadge(false)
                     nm.createNotificationChannel(channel)
+                    channelCreated = true
                 }
                 val n = NotificationCompat.Builder(context, CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.ic_popup_sync)
                     .setContentTitle(title)
                     .setContentText(text)
-                    .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                     .setOngoing(true)
                     .setShowWhen(false)
                     .setOnlyAlertOnce(true)
@@ -166,6 +172,8 @@ class AutoLoginService : Service() {
 
     private var bgThread: HandlerThread? = null
     private var handler: Handler? = null
+    /** 认证线程单独持有引用，服务销毁时能中断阻塞的 sleep / 网络等待。 */
+    @Volatile private var authThread: Thread? = null
     @Volatile private var destroyed = false
 
     private var lastPollInTarget = false
@@ -526,9 +534,14 @@ class AutoLoginService : Service() {
         try { NetworkChannel.unbindProcess() } catch (_: Throwable) {}
         // 先清空队列，避免 quitSafely 继续执行已排队的轮询/事件任务。
         handler?.removeCallbacksAndMessages(null)
+        // 认证线程可能正卡在 sleep / 等待 IP：不中断的话，线程与它引用的插件、
+        // SessionState、HTTP 缓冲会一直挂在已销毁的服务实例上。
+        try { authThread?.interrupt() } catch (_: Throwable) {}
+        authThread = null
         bgThread?.quitSafely()
         handler = null
         bgThread = null
+        lastStatusKey = null
         super.onDestroy()
     }
 
@@ -806,16 +819,16 @@ class AutoLoginService : Service() {
 
     private fun buildNotification(title: String, text: String): Notification {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !channelCreated) {
             val channel = NotificationChannel(CHANNEL_ID, "校园网自动认证服务", NotificationManager.IMPORTANCE_LOW)
             channel.setShowBadge(false)
             nm.createNotificationChannel(channel)
+            channelCreated = true
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_popup_sync)
             .setContentTitle(title)
             .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setOngoing(true)
             .setShowWhen(false)
             .setOnlyAlertOnce(true)
@@ -958,7 +971,7 @@ class AutoLoginService : Service() {
         updateStatus(this, "校园网自动认证",
             if (notifyMode) "检测到 $ssid，正在认证..." else "检测到 $ssid，正在等待网络就绪...")
 
-        Thread {
+        val worker = Thread {
             var success = false
             var message = "未知错误"
             try {
@@ -1072,7 +1085,9 @@ class AutoLoginService : Service() {
             } finally {
                 synchronized(LOGIN_LOCK) { loginInProgress = false }
             }
-        }.start()
+        }
+        authThread = worker
+        worker.start()
     }
 
     /**

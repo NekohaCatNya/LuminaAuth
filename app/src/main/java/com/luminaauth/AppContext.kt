@@ -7,13 +7,28 @@ import com.liulishuo.filedownloader.services.DownloadMgrInitialParams
 object AppContext {
     private var context: Context? = null
 
+    /** 下载器只在真正下载更新时才初始化，常驻服务进程不再背着一堆常驻下载线程。 */
+    @Volatile
+    private var downloaderReady = false
+
     @JvmStatic
     fun init(ctx: Context) {
         context = ctx.applicationContext
-        FileDownloader.init(context,
-            DownloadMgrInitialParams.InitCustomMaker()
-                .maxNetworkThreadCount(32)
-                .connectionCountAdapter { _, _, _, _ -> 32 })
+    }
+
+    @JvmStatic
+    fun ensureDownloader(ctx: Context) {
+        if (downloaderReady) return
+        synchronized(this) {
+            if (downloaderReady) return
+            FileDownloader.init(
+                ctx.applicationContext,
+                DownloadMgrInitialParams.InitCustomMaker()
+                    .maxNetworkThreadCount(4)
+                    .connectionCountAdapter { _, _, _, _ -> 4 }
+            )
+            downloaderReady = true
+        }
     }
 
     /**

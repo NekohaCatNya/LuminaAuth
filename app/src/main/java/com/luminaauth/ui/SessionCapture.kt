@@ -14,8 +14,8 @@ import java.util.TimeZone
  * 写入的文件用于用户手动附加到 GitHub Issue，便于排查插件生成/识别失败。
  */
 internal object SessionCapture {
-    private const val MAX_ENTRIES = 80
-    private const val MAX_BODY_CHARS = 24 * 1024
+    private const val MAX_ENTRIES = 40
+    private const val MAX_BODY_CHARS = 16 * 1024
 
     private data class Entry(
         val startedAt: String,

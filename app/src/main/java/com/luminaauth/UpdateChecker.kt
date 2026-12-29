@@ -107,6 +107,8 @@ object UpdateChecker {
     ): Int {
         dest.parentFile?.mkdirs()
         if (dest.exists()) dest.delete()
+        // 下载器首次使用时才初始化（4 线程分片），避免常驻进程长期持有 32 条下载线程
+        runCatching { AppContext.ensureDownloader(AppContext.get()) }
         val task = FileDownloader.getImpl().create(url)
             .setPath(dest.absolutePath)
             .setCallbackProgressMinInterval(50)

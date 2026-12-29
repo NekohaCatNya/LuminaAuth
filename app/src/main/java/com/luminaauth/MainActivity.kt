@@ -721,6 +721,20 @@ private fun LogPage() {
     var autoScroll by remember { mutableStateOf(true) }
     val listState = rememberLazyListState()
 
+    // 退到后台就丢掉日志快照：500 条已格式化的行在后台没有任何用处，
+    // 留着只会让服务常驻进程长期占住这部分堆内存。
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                logLines = emptyList()
+                hasLoaded = false
+                visibleCount = LOG_INITIAL_VISIBLE_LINES
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(logVersion, autoScroll) {
         val oldSize = logLines.size
         val next = withContext(Dispatchers.Default) { loadLogPageLines() }
