@@ -74,9 +74,8 @@ class AboutActivity : ComponentActivity() {
                     val actions = AboutScreenActions(
                         onBack = { finish() },
                         onOpenUiReference = {
+                            // 交给系统原生 Activity 转场，不做自定义动画
                             startActivity(Intent(this@AboutActivity, UiReferenceActivity::class.java))
-                            @Suppress("DEPRECATION")
-                            overridePendingTransition(R.anim.ui_ref_slide_in_right, R.anim.ui_ref_slide_out_left)
                         },
                         onOpenLink = { url ->
                             if (url.isNotEmpty()) {
