@@ -13,7 +13,11 @@ object PluginLoader {
 
     fun load(text: String, fileName: String, source: PluginSource): Plugin {
         val raw = try {
-            NativeBridge.nativePluginLoad(text, fileName, source.name)
+            NativeBridge.nativePluginLoad(
+                text,
+                fileName,
+                if (source == PluginSource.GENERATED) PluginSource.EXTERNAL.name else source.name,
+            )
         } catch (t: Throwable) {
             throw PluginParseException("原生插件引擎不可用：${t.javaClass.simpleName}")
         }

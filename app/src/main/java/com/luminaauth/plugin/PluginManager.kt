@@ -16,18 +16,24 @@ object PluginManager {
     private const val PLUGIN_DIR = "plugins"
     private const val PREFS = "plugin_prefs"
     private const val KEY_ACTIVE = "active_plugin_id"
+    private const val KEY_GENERATED = "generated_plugin_ids"
 
     fun list(context: Context): List<Plugin> {
         val result = ArrayList<Plugin>()
+        val generatedIds = generatedIds(context)
         // 插件不再随 APK 内置：只扫描用户导入的外部插件目录。
         try {
             val dir = externalDir(context)
             dir.listFiles()?.filter { it.isFile && isPluginFileName(it.name) }?.sortedBy { it.name }
                 ?.forEach { f ->
                     try {
-                        val plugin = PluginLoader.load(
+                        var plugin = PluginLoader.load(
                             f.readText(Charsets.UTF_8), f.name, PluginSource.EXTERNAL,
                         )
+                        if (plugin.id in generatedIds || isGeneratedByDescription(plugin.description)) {
+                            plugin = plugin.copy(source = PluginSource.GENERATED)
+                            if (plugin.id !in generatedIds) rememberGenerated(context, plugin.id)
+                        }
                         if (result.none { it.id == plugin.id }) result.add(plugin)
                     } catch (e: Exception) {
                         com.luminaauth.LogBuffer.addDetail(
@@ -147,16 +153,45 @@ object PluginManager {
             suffix++
         }
         target.writeText(text, Charsets.UTF_8)
+        val ids = generatedIds(context).toMutableSet()
+        ids.add(plugin.id)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putStringSet(KEY_GENERATED, ids).apply()
         com.luminaauth.LogBuffer.add("PLUGIN", "generate id=${plugin.id} file=${target.name}")
-        return plugin
+        return plugin.copy(source = PluginSource.GENERATED)
     }
 
     /** Delete an external plugin file. Built-in plugins cannot be deleted. */
     fun delete(context: Context, plugin: Plugin) {
-        if (plugin.source != PluginSource.EXTERNAL) return
+        if (plugin.source != PluginSource.EXTERNAL && plugin.source != PluginSource.GENERATED) return
         File(externalDir(context), plugin.fileName).delete()
+        if (plugin.source == PluginSource.GENERATED) {
+            val ids = generatedIds(context).toMutableSet()
+            if (ids.remove(plugin.id)) {
+                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putStringSet(KEY_GENERATED, ids).apply()
+            }
+        }
         com.luminaauth.LogBuffer.add("PLUGIN", "delete id=${plugin.id}")
     }
+
+    private fun isGeneratedByDescription(desc: String): Boolean {
+        val d = desc.trim()
+        return d == "一键探测自动生成" || d == "手动地址生成" || d == "由导入会话自动生成" ||
+            d.endsWith("自动生成") && (d.contains("探测") || d.contains("会话") || d.contains("手动地址"))
+    }
+
+    private fun rememberGenerated(context: Context, id: String) {
+        val ids = generatedIds(context).toMutableSet()
+        if (ids.add(id)) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putStringSet(KEY_GENERATED, ids).apply()
+        }
+    }
+
+    private fun generatedIds(context: Context): Set<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_GENERATED, emptySet())?.toSet() ?: emptySet()
 
     // ---------------- internals ----------------
 

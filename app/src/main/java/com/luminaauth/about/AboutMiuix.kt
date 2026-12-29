@@ -187,7 +187,6 @@ fun AboutScreenMiuix(
     var lastTickDone by remember { mutableLongStateOf(0L) }
     var downloadActive by remember { mutableStateOf(false) }
     var downloadError by remember { mutableStateOf<String?>(null) }
-
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {},
@@ -205,6 +204,7 @@ fun AboutScreenMiuix(
                 onLogoHeightChanged = { logoHeightPx = it },
                 updateState = updateState,
                 showUpdateDialog = showUpdateDialog,
+                onOpenUiReference = actions.onOpenUiReference,
                 onShowUpdateDialog = { show ->
                     // 下载中再次打开时直接回到进度页，不能重新走“更新说明”重复开下载
                     if (show && dialogPhase != DialogPhase.Progress) {
@@ -460,6 +460,7 @@ fun AboutScreenMiuix(
             }
         }
     }
+
     }
 }
 
@@ -474,6 +475,7 @@ private fun AboutContent(
     onLogoHeightChanged: (Int) -> Unit,
     updateState: UpdateUi,
     showUpdateDialog: Boolean,
+    onOpenUiReference: () -> Unit,
     onShowUpdateDialog: (Boolean) -> Unit,
 ) {
     val layoutDirection = LocalLayoutDirection.current
@@ -729,15 +731,6 @@ private fun AboutContent(
                                 Spacer(Modifier.weight(1f))
                                 Text(item.value, fontSize = 14.sp, color = colorScheme.onSurfaceVariantSummary)
                             }
-                            if (index < state.infoItems.size - 1) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 16.dp)
-                                        .height(0.5.dp)
-                                        .background(colorScheme.onSurface.copy(alpha = 0.1f))
-                                )
-                            }
                         }
                     }
 
@@ -795,21 +788,67 @@ private fun AboutContent(
                                     color = colorScheme.onSurfaceVariantSummary
                                 )
                             }
-                            if (index < state.openSourceItems.size - 1) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 72.dp)
-                                        .height(0.5.dp)
-                                        .background(colorScheme.onSurface.copy(alpha = 0.1f))
-                                )
-                            }
                         }
                     }
 
                     Spacer(Modifier.height(12.dp))
 
-                    // GitHub 开源地址 + 检查更新
+                    // UI 参考 子页面入口
+                    Card(
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp)
+                            .then(
+                                if (enableBlur) {
+                                    Modifier.textureBlur(
+                                        backdrop = backdrop,
+                                        shape = RoundedCornerShape(16.dp),
+                                        blurRadius = 60f,
+                                        colors = BlurColors(blendColors = blendColors),
+                                        enabled = true,
+                                    )
+                                } else Modifier
+                            ),
+                        colors = CardDefaults.defaultColors(
+                            if (enableBlur) Color.Transparent else colorScheme.surfaceContainer,
+                            Color.Transparent,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenUiReference() }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_palette),
+                                    contentDescription = null,
+                                    tint = colorScheme.onSurface,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Spacer(Modifier.size(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("UI 参考", fontSize = 15.sp, color = colorScheme.onSurface)
+                                Text(
+                                    "界面与动效参考的开源项目",
+                                    fontSize = 12.sp,
+                                    color = colorScheme.onSurfaceVariantSummary
+                                )
+                            }
+                            Text("›", fontSize = 20.sp, color = colorScheme.onSurfaceVariantSummary)
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    // GitHub 开源地址
                     Card(
                         modifier = Modifier
                             .padding(horizontal = 12.dp)

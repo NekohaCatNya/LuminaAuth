@@ -154,7 +154,7 @@ internal fun LiquidGlassNavigationBar(
 
 private val LocalLiquidTabScale = staticCompositionLocalOf { { 1f } }
 
-private val IndicatorSpecular = EdgeStroke(
+internal val IndicatorSpecular = EdgeStroke(
     width = 1.dp,
     bevel = 2.dp,
     color = Color.White.copy(alpha = 0.12f),
@@ -164,7 +164,7 @@ private val IndicatorSpecular = EdgeStroke(
 )
 
 @Composable
-private fun rememberGravityStroke(base: EdgeStroke, extraDegrees: Float): EdgeStroke {
+internal fun rememberGravityStroke(base: EdgeStroke, extraDegrees: Float): EdgeStroke {
     val tilt by rememberDeviceTilt()
     return remember(tilt, base, extraDegrees) {
         val magnitudeSquared = tilt.gravityX * tilt.gravityX + tilt.gravityY * tilt.gravityY
@@ -492,7 +492,7 @@ private fun FloatingLiquidBar(
 
 
 @SuppressLint("NewApi")
-private class InteractiveHighlight(
+internal class InteractiveHighlight(
     pressProgress: () -> Float,
     position: (Size) -> Offset,
 ) {

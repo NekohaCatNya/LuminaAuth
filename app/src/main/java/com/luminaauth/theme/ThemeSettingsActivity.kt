@@ -41,9 +41,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
-import com.luminaauth.LiquidBottomTab
-import com.luminaauth.LiquidBottomTabs
 import com.luminaauth.PrefUtils
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.Card
@@ -96,10 +93,6 @@ private fun ThemeSettingsScreen(onBack: () -> Unit) {
         }, 800L)
     }
 
-    val canvasBackdrop = androidx.compose.runtime.key(surfaceColor) {
-        rememberCanvasBackdrop { drawRect(surfaceColor) }
-    }
-
     com.luminaauth.ui.glass.DetailPage(
         title = "主题与配色",
         onBack = onBack,
@@ -136,13 +129,11 @@ private fun ThemeSettingsScreen(onBack: () -> Unit) {
                         Text("跟随系统 / 浅色 / 深色，全界面自动适配", fontSize = 12.sp, color = secondary)
                         Spacer(Modifier.height(12.dp))
                         androidx.compose.runtime.key(surfaceColor) {
-                            com.luminaauth.ui.components.SegmentedDock(
-                                options = listOf("跟随系统", "浅色", "深色"),
+                            com.luminaauth.ui.glass.LiquidGlassTabBar(
+                                labels = listOf("跟随系统", "浅色", "深色"),
                                 selectedIndex = themeMode.coerceIn(0, 2),
-                                onSelect = ::applyMode,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp),
+                                onSelected = ::applyMode,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }

@@ -16,8 +16,8 @@ android {
         minSdk = 29
         multiDexEnabled = true
         targetSdk = targetSdkVersion
-        versionCode = 277
-        versionName = "1.1.7"
+        versionCode = 288
+        versionName = "1.1.8"
         buildConfigField("int", "COMPILE_SDK", compileSdkVersion.toString())
 
         externalNativeBuild {
@@ -119,8 +119,6 @@ dependencies {
     implementation(files("libs/material-color-utilities.aar"))
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
-    implementation("io.github.kyant0:backdrop:1.0.6") { isTransitive = false }
-    implementation("io.github.kyant0:shapes:1.2.0") { isTransitive = false }
     // 开源多线程下载引擎（分片并发 + 断点续传）
     implementation("com.liulishuo.filedownloader:library:1.7.7")
 

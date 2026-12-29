@@ -21,12 +21,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.VerticalScrollBar
+import top.yukonga.miuix.kmp.basic.rememberScrollBarAdapter
+import top.yukonga.miuix.kmp.utils.overScrollVertical
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -152,10 +162,13 @@ private fun AdvancedSettingsScreen(onBack: () -> Unit) {
         }
     }
 
-    com.luminaauth.ui.glass.DetailPage(
-        title = "高级设置",
-        onBack = onBack,
-        overlay = {
+    val pagerState = rememberPagerState(pageCount = { 2 })
+    val scrollBehavior0 = MiuixScrollBehavior()
+    val scrollBehavior1 = MiuixScrollBehavior()
+    val scrollBehaviors = listOf(scrollBehavior0, scrollBehavior1)
+    val coroutineScope = rememberCoroutineScope()
+
+    val overlayContent: @Composable () -> Unit = {
     // 恢复 SSID 确认对话框（Miuix 原生 OverlayDialog）
     GlassAlertDialog(
         show = showResetSsidDialog,
@@ -234,8 +247,55 @@ private fun AdvancedSettingsScreen(onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth()
         )
     }
-        },
+    }
+
+    com.luminaauth.ui.glass.BarBlurHost(
+        enabled = com.luminaauth.ui.glass.LocalBarBlurEnabled.current,
     ) {
+        Scaffold(
+            containerColor = MiuixTheme.colorScheme.surface,
+            topBar = {
+                com.luminaauth.ui.glass.GlassPageTopBar(
+                    title = "高级设置",
+                    scrollBehavior = scrollBehaviors[pagerState.currentPage],
+                    onBack = onBack,
+                    bottomContent = {
+                        com.luminaauth.ui.glass.PageTabRow(
+                            tabs = listOf("WiFi", "插件"),
+                            selectedIndex = pagerState.currentPage,
+                            onSelect = { page ->
+                                coroutineScope.launch { pagerState.animateScrollToPage(page) }
+                            },
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        )
+                    },
+                )
+            },
+        ) { topPadding ->
+            com.luminaauth.ui.glass.BarBackdropContent(modifier = Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize()) {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize(),
+                    ) { page ->
+                        val pageListState = rememberLazyListState()
+                        val pageScrollBehavior = scrollBehaviors[page]
+                        Box(Modifier.fillMaxSize()) {
+                            LazyColumn(
+                                state = pageListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .overScrollVertical()
+                                    .nestedScroll(pageScrollBehavior.nestedScrollConnection),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                    start = 16.dp,
+                                    top = topPadding.calculateTopPadding() + 8.dp,
+                                    end = 16.dp,
+                                    bottom = 28.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                if (page == 0) {
             item {
                 com.luminaauth.ui.glass.SectionTitle("WiFi")
                 // 标题卡片
@@ -459,14 +519,25 @@ private fun AdvancedSettingsScreen(onBack: () -> Unit) {
                 Spacer(Modifier.height(16.dp))
             }
 
+                                } else {
             item {
                 com.luminaauth.ui.glass.SectionTitle("插件")
                 PluginManagerCard(onError = { pluginImportError = it })
                 Spacer(Modifier.height(40.dp))
             }
+                                }
+                            }
+                            VerticalScrollBar(
+                                adapter = rememberScrollBarAdapter(pageListState),
+                                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                            )
+                        }
+                    }
+                    overlayContent()
+                }
+            }
+        }
     }
-
-
 }
 
 /**
@@ -549,12 +620,16 @@ private fun PluginManagerCard(onError: (String) -> Unit) {
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(p.name, fontSize = 14.sp, color = colorScheme.onSurface)
-                        val tag = if (p.source == PluginSource.BUILTIN) "内置" else "外部"
+                        val tag = when (p.source) {
+                            PluginSource.BUILTIN -> "内置"
+                            PluginSource.GENERATED -> "自动生成"
+                            else -> "外部"
+                        }
                         Text("$tag · v${p.version}", fontSize = 11.sp, color = colorScheme.onSurfaceContainerVariant)
                     }
                     if (p.id == activeId) {
                         Text("使用中", fontSize = 12.sp, color = colorScheme.primary)
-                    } else if (p.source == PluginSource.EXTERNAL) {
+                    } else if (p.source == PluginSource.EXTERNAL || p.source == PluginSource.GENERATED) {
                         Icon(
                             MiuixIcons.Close,
                             contentDescription = "删除",

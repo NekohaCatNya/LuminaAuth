@@ -714,6 +714,15 @@ internal object PortalAutoDetector {
             val raw = readLimited(stream)
             val encoding = conn.contentEncoding
             val body = decode(raw, encoding).toString(Charsets.UTF_8)
+            SessionCapture.record(
+                method = "GET",
+                url = conn.url.toString(),
+                requestHeaders = listOf("User-Agent" to UA, "Accept" to "*/*"),
+                requestBody = "",
+                status = code,
+                contentType = conn.contentType.orEmpty(),
+                responseBody = body,
+            )
             Fetch(
                 url = conn.url.toString(),
                 code = code,
@@ -768,10 +777,20 @@ internal object PortalAutoDetector {
             conn.setRequestProperty("Accept-Encoding", "identity")
             val code = conn.responseCode
             val raw = readLimited(if (code >= 400) conn.errorStream else conn.inputStream)
+            val insecureBody = decode(raw, conn.contentEncoding).toString(Charsets.UTF_8)
+            SessionCapture.record(
+                method = "GET",
+                url = conn.url.toString(),
+                requestHeaders = listOf("User-Agent" to UA, "Accept" to "*/*"),
+                requestBody = "",
+                status = code,
+                contentType = conn.contentType.orEmpty(),
+                responseBody = insecureBody,
+            )
             Fetch(
                 url = conn.url.toString(),
                 code = code,
-                body = decode(raw, conn.contentEncoding).toString(Charsets.UTF_8),
+                body = insecureBody,
                 contentType = conn.contentType.orEmpty(),
                 location = conn.getHeaderField("Location").orEmpty(),
             )

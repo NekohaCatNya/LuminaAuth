@@ -123,7 +123,6 @@ import top.yukonga.miuix.kmp.preference.WindowSpinnerPreference
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import top.yukonga.miuix.kmp.material.isRenderEffectSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
@@ -633,45 +632,27 @@ private fun LoginPage(
     }
 }
 
-/** 复制/导出时才读取完整日志；界面刷新只取尾部。 */
-private fun fullLogText(): String {
-    val main = LogBuffer.getAllText()
-    val detail = LogBuffer.getDetailAllText()
-    return if (detail.isBlank()) main else (main + "\n" + detail)
-}
+private fun String.nonEmptyLines(): List<String> =
+    lineSequence().filter { it.isNotEmpty() }.toList()
 
-private const val LOG_MAIN_CACHE_LINES = 300
-private const val LOG_DETAIL_CACHE_LINES = 200
+/** 复制/导出时才读取完整日志；界面刷新只取尾部。普通/详细日志已在原生层统一缓冲，无需再合并。 */
+private fun fullLogText(): String =
+    LogBuffer.getAllText().nonEmptyLines().joinToString("\n")
+
+private const val LOG_CACHE_LINES = 500
 private const val LOG_INITIAL_VISIBLE_LINES = 100
 private const val LOG_PAGE_STEP = 100
 
-/** 一条日志在界面上的最小模型；详细日志只影响颜色，不再拼成一整段富文本。 */
-private data class LogPageLine(val text: String, val detail: Boolean)
+/** 一条日志在界面上的最小模型。 */
+private data class LogPageLine(val text: String)
 
 /**
- * 主日志在下、详细日志在上（reverseLayout 时主日志最新在底部）。
- * 两类日志相加最多 500 条，和原生环形缓冲容量保持一致。
+ * 普通日志与详细日志共用同一个 500 条环形缓冲，直接按写入时间（即时间先后）返回。
  */
 private fun loadLogPageLines(): List<LogPageLine> {
-    val main = LogBuffer.getTailText(false, LOG_MAIN_CACHE_LINES)
-        .lineSequence()
-        .filter { it.isNotEmpty() }
-        .map { LogPageLine(it, detail = false) }
-        .toList()
-    val detail = LogBuffer.getTailText(true, LOG_DETAIL_CACHE_LINES)
-        .lineSequence()
-        .filter { it.isNotEmpty() }
-        .map { LogPageLine(it, detail = true) }
-        .toList()
-    val chronological = buildList {
-        addAll(detail)
-        if (detail.isNotEmpty() && main.isNotEmpty()) {
-            add(LogPageLine("──── 详细日志 ────", detail = true))
-        }
-        addAll(main)
-    }
-    // 最新的一批日志放列表前面，LazyColumn reverseLayout 从底部开始显示。
-    return chronological.asReversed()
+    val all = LogBuffer.getTailText(false, LOG_CACHE_LINES).nonEmptyLines()
+    // 时间正序：第一条最早的在顶部，最新一条在底部。
+    return all.map { LogPageLine(it) }
 }
 
 @Composable
@@ -754,24 +735,37 @@ private fun LogPage() {
         }
     }
 
-    // 等新的列表完成一次布局后再贴底，避免 scrollToItem 在旧列表上执行成空操作。
-    LaunchedEffect(logLines, autoScroll) {
-        if (autoScroll && logLines.isNotEmpty()) listState.scrollToItem(0)
+    // 时间正序（最新在最后）：只保留尾部 visibleCount 行，第一条从顶部开始排。
+    val visibleStart = (logLines.size - visibleCount).coerceAtLeast(0)
+    val visibleLines = remember(logLines, visibleStart) {
+        logLines.subList(visibleStart, logLines.size)
     }
 
-    val visibleLines = remember(logLines, visibleCount) {
-        logLines.take(visibleCount.coerceAtMost(logLines.size))
+    // 等新的列表完成一次布局后再贴底（最新一条在底部），避免 scrollToItem 在旧列表上执行成空操作。
+    LaunchedEffect(logLines, autoScroll, visibleStart) {
+        if (autoScroll && visibleLines.isNotEmpty()) listState.scrollToItem(visibleLines.size)
     }
 
-    // 反向列表的末尾就是更早的日志；滑到末尾附近时再追加一页。
+    // 滑到顶部附近时把更早的一页加进来，并补偿滚动位置，画面不跳动。
+    var pendingPrepend by remember { mutableIntStateOf(0) }
     LaunchedEffect(listState, visibleCount, logLines.size) {
         if (visibleCount >= logLines.size) return@LaunchedEffect
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
-            .collect { last ->
-                if (last >= visibleCount - 2 && visibleCount < logLines.size) {
-                    visibleCount = minOf(visibleCount + LOG_PAGE_STEP, logLines.size)
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .collect { first ->
+                if (pendingPrepend == 0 && first <= 1 && visibleCount < logLines.size) {
+                    val oldStart = (logLines.size - visibleCount).coerceAtLeast(0)
+                    val nextCount = minOf(visibleCount + LOG_PAGE_STEP, logLines.size)
+                    val newStart = (logLines.size - nextCount).coerceAtLeast(0)
+                    pendingPrepend = oldStart - newStart
+                    visibleCount = nextCount
                 }
             }
+    }
+    LaunchedEffect(visibleLines, pendingPrepend) {
+        if (pendingPrepend > 0) {
+            listState.scrollToItem(listState.firstVisibleItemIndex + pendingPrepend)
+            pendingPrepend = 0
+        }
     }
 
     fun stamp(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -809,7 +803,7 @@ private fun LogPage() {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(540.dp)
+                    .height(480.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(boxBg)
                     .padding(12.dp)
@@ -823,20 +817,32 @@ private fun LogPage() {
                     }
                     else -> LazyColumn(
                         state = listState,
-                        reverseLayout = true,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(vertical = 4.dp),
                     ) {
+                        item(key = "log_window_status") {
+                            Text(
+                                if (visibleLines.size < logLines.size) {
+                                    "已加载 ${visibleLines.size}/${logLines.size} 条 · 向上滑动加载更早"
+                                } else {
+                                    "已加载全部 ${logLines.size} 条"
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                fontSize = 10.sp,
+                                color = secondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                         items(visibleLines) { line ->
                             val text = remember(
-                                line.text, line.detail, onSurface, secondary, errorColor,
+                                line.text, onSurface, secondary, errorColor,
                             ) {
                                 buildLogLine(
                                     raw = line.text,
                                     onSurface = onSurface,
                                     secondary = secondary,
                                     errorColor = errorColor,
-                                    dim = line.detail,
+                                    dim = false,
                                 )
                             }
                             SelectionContainer {
@@ -849,24 +855,11 @@ private fun LogPage() {
                                 )
                             }
                         }
-                        item(key = "log_window_status") {
-                            Text(
-                                if (visibleLines.size < logLines.size) {
-                                    "已加载 ${visibleLines.size}/${logLines.size} 条 · 向上滑动加载更早"
-                                } else {
-                                    "已加载全部 ${logLines.size} 条"
-                                },
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                                fontSize = 10.sp,
-                                color = secondary,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
                     }
                 }
             }
         }
-        item { Spacer(Modifier.height(120.dp)) }
+        item { Spacer(Modifier.height(64.dp)) }
     }
 }
 
@@ -883,607 +876,6 @@ private fun ActionChip(label: String, modifier: Modifier = Modifier, onClick: ()
     ) {
         Text(label, fontSize = 14.sp, color = accent, fontWeight = FontWeight.Medium)
     }
-}
-
-// ==================== 设置页 ====================
-@Composable
-private fun SettingsPage(
-    autoAuth: Boolean,
-    pollSec: Float,
-    onPollChange: (Float) -> Unit,
-    onAutoAuthChange: (Boolean) -> Unit,
-    onControlDrag: (Boolean) -> Unit,
-    blurEnabled: Boolean,
-) {
-    val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    val accent = MiuixTheme.colorScheme.primary
-    val onSurface = MiuixTheme.colorScheme.onSurface
-    val secondary = MiuixTheme.colorScheme.onSurfaceContainerVariant
-    val appColors = LocalAppColors.current
-    val scope = rememberCoroutineScope()
-    val surfaceColor = MiuixTheme.colorScheme.surface
-    val canvasBackdrop = rememberCanvasBackdrop { drawRect(surfaceColor) }
-    var enhancedMode by remember { mutableStateOf(PrefUtils.isEnhancedModeEnabled(context)) }
-    var notifyDetect by remember { mutableStateOf(PrefUtils.isNotifyDetectEnabled(context)) }
-    // 通道固定三项，历史保存值可能越界，读取时夹到合法范围
-    var netChannel by remember {
-        mutableStateOf(PrefUtils.getNetChannel(context).coerceIn(0, NetworkChannel.labels.lastIndex))
-    }
-    var waitSec by remember { mutableFloatStateOf(PrefUtils.getWaitTimeMs(context) / 1000f) }
-    var hasRoot by remember { mutableStateOf(false) }
-    var hasShizuku by remember { mutableStateOf(false) }
-    val realVersion = remember {
-        try {
-            val pi = context.packageManager.getPackageInfo(context.packageName, 0)
-            "v" + pi.versionName + " · VersionCode " + pi.longVersionCode
-        } catch (e: Exception) {
-            "v1.1.0"
-        }
-    }
-    // 进入设置页时检测 root 和 Shizuku 可用性
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            val root = RootUtils.isRootAvailable()
-            val shizuku = ShizukuUtils.isReady()
-            withContext(Dispatchers.Main) {
-                hasRoot = root
-                hasShizuku = shizuku
-            }
-        }
-    }
-    // 权限申请
-    val locLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    // 权限状态检测：回到前台时自动刷新
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var permTick by remember { mutableIntStateOf(0) }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) permTick++
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    val locGranted = remember(permTick) { isLocationGranted(context) }
-    val notifGranted = remember(permTick) { isNotificationGranted(context) }
-    val battGranted = remember(permTick) { isBatteryOptimizationIgnored(context) }
-    val bootGranted = remember(permTick) { isAutoStartGranted(context) }
-    // 通知监听权限（通知检测模式使用）：从系统授权页返回后自动刷新
-    val notifyAccessGranted = remember(permTick) { GatewayNotificationListener.isAccessGranted(context) }
-    // 权限被用户在系统设置手动撤销 -> 自动关闭通知检测开关并写日志
-    LaunchedEffect(notifyAccessGranted) {
-        if (!notifyAccessGranted && notifyDetect) {
-            notifyDetect = false
-            PrefUtils.setNotifyDetectEnabled(context, false)
-            LogBuffer.add("UI", "notifyaccess=revoked detect=off")
-            LogBuffer.addDetail("NTFY", "access=revoked detect=force_off")
-        }
-    }
-    // 通知检测开启但监听服务未连接（被系统杀掉）-> 请求系统重新绑定恢复
-    LaunchedEffect(notifyDetect, notifyAccessGranted) {
-        if (notifyDetect && notifyAccessGranted && !GatewayNotificationListener.isListenerConnected()) {
-            LogBuffer.addDetail("NTFY", "settings listener=0 act=rebind")
-            GatewayNotificationListener.requestRebind(context)
-        }
-    }
-    // 监听器连接状态（通知检测卡片显示）：每 3 秒轮询刷新，恢复连接后自动更新
-    var listenerConnected by remember { mutableStateOf(GatewayNotificationListener.isListenerConnected()) }
-    LaunchedEffect(notifyDetect, notifyAccessGranted, permTick) {
-        while (notifyDetect && notifyAccessGranted) {
-            listenerConnected = GatewayNotificationListener.isListenerConnected()
-            delay(3000)
-        }
-        listenerConnected = GatewayNotificationListener.isListenerConnected()
-    }
-    // Shizuku 授权结果回调
-    val shizukuReqCode = 1001
-    DisposableEffect(Unit) {
-        val listener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
-            if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                enhancedMode = true
-                PrefUtils.setEnhancedModeEnabled(context, true)
-                ShizukuUtils.init(context)
-                LogBuffer.add("UI", "enhanced=on via=shizuku")
-                // 增强模式开启：尝试提升后台进程优先级（shell 权限下尽力而为）
-                AutoLoginService.boostPriorityIfEnhanced(context)
-            } else {
-                enhancedMode = false
-                PrefUtils.setEnhancedModeEnabled(context, false)
-            }
-        }
-        Shizuku.addRequestPermissionResultListener(listener)
-        onDispose { Shizuku.removeRequestPermissionResultListener(listener) }
-    }
-    // 本页自有的嵌套 backdrop（HyperIsland CollapsingPage 同款）：
-    // 捕获边界只包住滚动内容，顶部模糊栏在边界之外，
-    // 避免模糊节点采样到含自身的 Pager 级 backdrop、形成渲染循环而闪退
-    val pageBackdrop = if (blurEnabled) {
-        rememberLayerBackdrop {
-            drawRect(surfaceColor)
-            drawContent()
-        }
-    } else null
-    // 顶部模糊栏实测高度（含状态栏）：滚动内容据此精确避让，字号缩放也能对齐
-    var topBarHeightPx by remember { mutableIntStateOf(0) }
-    // 拖动滑块/开关时：同时锁定外层 Pager 左右翻页与本页上下滚动
-    var pageControlDragging by remember { mutableStateOf(false) }
-    val handleControlDrag: (Boolean) -> Unit = { dragging ->
-        pageControlDragging = dragging
-        onControlDrag(dragging)
-    }
-    val settingsScroll = rememberScrollState()
-    Box(Modifier.fillMaxSize()) {
-      // 滚动内容捕获层（填充整页，不含顶部模糊栏）
-      Box(
-        Modifier
-            .fillMaxSize()
-            .then(if (pageBackdrop != null) Modifier.layerBackdrop(pageBackdrop) else Modifier)
-      ) {
-        Column(
-          Modifier
-              .fillMaxSize()
-              // 拖动滑块/开关时锁定本页上下滚动
-              // 滑到顶 / 滑到底的触感（与滑块撞到头同款）
-              .scrollEndHaptic(HapticFeedbackType.GestureThresholdActivate)
-              .verticalScroll(settingsScroll, enabled = !pageControlDragging)
-              // 内容延伸到顶部模糊栏下方，滚动时从模糊中穿过（HyperIsland 同款）
-              .padding(horizontal = 20.dp)
-              .padding(top = with(LocalDensity.current) { topBarHeightPx.toDp() })
-              .padding(bottom = 100.dp)
-        ) {
-        // 权限卡片（miuix 卡片，SukiSU 同款）
-        Card(Modifier.fillMaxWidth()) {
-            PermRow("定位权限", "识别校园网 WiFi 必需", locGranted) {
-                locLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-            }
-            PermDivider()
-            PermRow("通知权限", "后台认证状态提醒", notifGranted) {
-                if (Build.VERSION.SDK_INT >= 33) {
-                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            }
-            PermDivider()
-            PermRow("电池优化", "允许后台运行不被省电杀掉", battGranted) {
-                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-                if (!pm.isIgnoringBatteryOptimizations(context.packageName)) {
-                    try {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                Uri.parse("package:" + context.packageName)
-                            )
-                        )
-                    } catch (e: Exception) {
-                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                    }
-                }
-            }
-            PermDivider()
-            PermRow("自启动", "开机后自动运行认证服务", bootGranted) {
-                openAutoStartSettings(context)
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        // 检测速度卡片
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("检测速度", fontSize = 15.sp, color = onSurface, modifier = Modifier.weight(1f))
-                    Text(
-                        String.format(Locale.US, "%.1f 秒", pollSec),
-                        fontSize = 14.sp,
-                        color = secondary
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                LiquidSlider(
-                    value = { pollSec },
-                    onValueChange = onPollChange,
-                    valueRange = 0.5f..10f,
-                    visibilityThreshold = 0.001f,
-                    backdrop = canvasBackdrop,
-                    onDragStateChange = handleControlDrag,
-                    // 数字按 0.1 秒显示，跨一个 0.1 秒就轻震一下
-                    hapticStep = 0.1f,
-                )
-                // 等待时间：网络就绪后、认证前的稳定等待
-                Spacer(Modifier.height(16.dp))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                )
-                Spacer(Modifier.height(16.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "等待时间",
-                        fontSize = 15.sp,
-                        color = if (notifyDetect) secondary else onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        if (notifyDetect) "0 秒" else String.format(Locale.US, "%.0f 秒", waitSec),
-                        fontSize = 14.sp,
-                        color = secondary
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                LiquidSlider(
-                    value = { waitSec },
-                    onValueChange = { sec ->
-                        // 拖动中保持连续，滑块才跟手；数字显示 %.0f 自动取整，
-                        // 持久化按整数秒写，松手再回弹吸附
-                        waitSec = sec
-                        PrefUtils.setWaitTimeMs(context, sec.fastRoundToInt().toLong() * 1000L)
-                    },
-                    valueRange = 0f..15f,
-                    visibilityThreshold = 0.001f,
-                    backdrop = canvasBackdrop,
-                    onDragStateChange = handleControlDrag,
-                    // 通知检测模式走快速通道、跳过该等待，开启时灰掉
-                    enabled = !notifyDetect,
-                    // 松手回弹到整数秒
-                    valueSnap = { it.fastRoundToInt().toFloat() },
-                    // 数字按整秒显示，每跨 1 秒轻震一下
-                    hapticStep = 1f,
-                )
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        // 开关卡片：自动认证 / 通知检测模式 / 增强模式，合到同一个框
-        Card(Modifier.fillMaxWidth()) {
-            // —— 自动认证 ——
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .height(64.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "自动认证",
-                    fontSize = 15.sp,
-                    color = onSurface,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f)
-                )
-                LiquidToggle(
-                    selected = { autoAuth },
-                    onSelect = {
-                        haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                        onAutoAuthChange(it)
-                    },
-                    backdrop = canvasBackdrop,
-                    onDragStateChange = handleControlDrag,
-                )
-            }
-            PermDivider()
-            // —— 通知检测模式 ——
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    // 监听未连接时点按整行可请求重新绑定（原卡片行为）
-                    .clickable(enabled = notifyAccessGranted && !listenerConnected) {
-                        LogBuffer.add("UI", "ntfy rebind=request src=click")
-                        GatewayNotificationListener.requestRebind(context)
-                    }
-                    .padding(horizontal = 16.dp)
-                    .height(64.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "通知检测模式",
-                    fontSize = 15.sp,
-                    color = onSurface,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f)
-                )
-                LiquidToggle(
-                    selected = { notifyDetect && notifyAccessGranted },
-                    backdrop = canvasBackdrop,
-                    onDragStateChange = handleControlDrag,
-                    onSelect = { on ->
-                        haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                        if (on) {
-                            if (notifyAccessGranted) {
-                                notifyDetect = true
-                                PrefUtils.setNotifyDetectEnabled(context, true)
-                                LogBuffer.add("UI", "detect=on")
-                            } else {
-                                // 无通知监听权限：跳转系统授权页（系统硬性限制，无法直接弹窗申请）
-                                try {
-                                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                                } catch (e: Exception) {
-                                    LogBuffer.addDetail("NTFY", "open_settings err=" + e.message)
-                                }
-                            }
-                        } else {
-                            notifyDetect = false
-                            PrefUtils.setNotifyDetectEnabled(context, false)
-                            LogBuffer.add("UI", "detect=off")
-                        }
-                    }
-                )
-            }
-            PermDivider()
-            // —— 增强模式 ——
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .height(64.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    when {
-                        hasRoot -> "增强模式（root）"
-                        hasShizuku -> "增强模式（Shizuku）"
-                        else -> "增强模式（需 root 或 Shizuku）"
-                    },
-                    fontSize = 15.sp,
-                    color = onSurface,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f)
-                )
-                LiquidToggle(
-                    selected = { enhancedMode },
-                    backdrop = canvasBackdrop,
-                    onDragStateChange = handleControlDrag,
-                    onSelect = { on ->
-                        haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                        if (on) {
-                            enhancedMode = true
-                            scope.launch(Dispatchers.IO) {
-                                val rootOk = RootUtils.isRootAvailable()
-                                val shizukuReady = ShizukuUtils.isReady()
-                                withContext(Dispatchers.Main) {
-                                    when {
-                                        // 有 root -> 直接开启（优先 root）
-                                        rootOk -> {
-                                            hasRoot = true
-                                            PrefUtils.setEnhancedModeEnabled(context, true)
-                                            LogBuffer.add("UI", "enhanced=on via=root")
-                                            // 增强模式开启：root 写 oom_score_adj + renice，把进程优先级拉满
-                                            AutoLoginService.boostPriorityIfEnhanced(context)
-                                        }
-                                        // 有 Shizuku -> 用 Shizuku
-                                        shizukuReady -> {
-                                            hasShizuku = true
-                                            PrefUtils.setEnhancedModeEnabled(context, true)
-                                            ShizukuUtils.init(context)
-                                            LogBuffer.add("UI", "enhanced=on via=shizuku")
-                                            // 增强模式开启：尝试提升后台进程优先级（shell 权限下尽力而为）
-                                            AutoLoginService.boostPriorityIfEnhanced(context)
-                                        }
-                                        // Shizuku 已连接但未授权 -> 弹出授权框
-                                        ShizukuUtils.isShizukuAvailable() -> {
-                                            try {
-                                                Shizuku.requestPermission(shizukuReqCode)
-                                            } catch (e: Exception) {
-                                                enhancedMode = false
-                                                PrefUtils.setEnhancedModeEnabled(context, false)
-                                                LogBuffer.add("UI", "enhanced shizuku grant_err=" + e.message)
-                                            }
-                                        }
-                                        // 都没有 -> 不开启
-                                        else -> {
-                                            enhancedMode = false
-                                            PrefUtils.setEnhancedModeEnabled(context, false)
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            enhancedMode = false
-                            PrefUtils.setEnhancedModeEnabled(context, false)
-                            LogBuffer.add("UI", "enhanced=off")
-                        }
-                    }
-                )
-            }
-            PermDivider()
-            // —— 发送通道（固定三项）——
-            WindowSpinnerPreference(
-                title = "发送通道",
-                items = NetworkChannel.labels.map { DropdownItem(text = it) },
-                selectedIndex = netChannel,
-                onSelectedIndexChange = {
-                    netChannel = it
-                    PrefUtils.setNetChannel(context, it)
-                    val iface = NetworkChannel.applyChannel(it)
-                    NativeBridge.nativeSetBindIface(iface)
-                    LogBuffer.add("NET", "CHANNEL: " + NetworkChannel.labels.getOrElse(it) { "na" }
-                            + (if (iface.isEmpty()) " (failed)" else " iface=$iface"))
-                },
-            )
-        }
-        Spacer(Modifier.height(24.dp))
-        // 主题与配色入口（独立页面：主题模式 + 每类元素的调色板）
-        Card(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        context.startActivity(android.content.Intent(context, com.luminaauth.theme.ThemeSettingsActivity::class.java))
-                    }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "主题与配色",
-                    fontSize = 15.sp,
-                    color = onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-                Text("›", fontSize = 20.sp, color = secondary)
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        // 高级设置入口
-        Card(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        context.startActivity(android.content.Intent(context, AdvancedSettingsActivity::class.java))
-                    }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "高级设置",
-                    fontSize = 15.sp,
-                    color = onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-                Text("›", fontSize = 20.sp, color = secondary)
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        // 关于入口
-        Card(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        context.startActivity(android.content.Intent(context, AboutActivity::class.java))
-                    }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("关于", fontSize = 15.sp, color = onSurface)
-                    Text(realVersion, fontSize = 12.sp, color = secondary)
-                }
-                Text("›", fontSize = 20.sp, color = secondary)
-            }
-        }
-        Spacer(Modifier.height(40.dp))
-        }
-      }
-
-      // 固定在顶部的渐进模糊栏 + 大标题（HyperIsland 同款），采样本页自有 backdrop
-      TopBlurBar(
-          backdrop = pageBackdrop,
-          blurEnabled = blurEnabled,
-          modifier = Modifier
-              .align(Alignment.TopCenter)
-              .onSizeChanged { topBarHeightPx = it.height }
-      ) {
-          Column(
-              Modifier
-                  .statusBarsPadding()
-                  .padding(horizontal = 20.dp)
-                  .padding(top = 16.dp)
-          ) {
-              Text("设置", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = onSurface)
-              Spacer(Modifier.height(16.dp))
-          }
-      }
-    }
-}
-
-@Composable
-private fun PermRow(label: String, desc: String, granted: Boolean, onClick: () -> Unit) {
-    val onSurface = MiuixTheme.colorScheme.onSurface
-    val secondary = MiuixTheme.colorScheme.onSurfaceContainerVariant
-    val accent = MiuixTheme.colorScheme.primary
-    val surfaceColor = MiuixTheme.colorScheme.surface
-    val canvasBackdrop = rememberCanvasBackdrop { drawRect(surfaceColor) }
-    val green = LocalAppColors.current.success
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp)
-            .height(60.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(label, fontSize = 15.sp, color = onSurface)
-            Text(desc, fontSize = 12.sp, color = secondary)
-        }
-        // 右侧小按钮：已开启 -> 绿色，未开启 -> 主题色
-        Box(
-            Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (granted) green.copy(alpha = 0.15f) else accent.copy(alpha = 0.12f))
-                .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 7.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                if (granted) "已开启" else "去开启",
-                fontSize = 13.sp,
-                color = if (granted) green else accent,
-                fontWeight = FontWeight.Medium
-            )
-        }
-    }
-}
-
-@Composable
-private fun PermDivider() {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp)
-            .height(1.dp)
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-    )
-}
-
-private fun openAutoStartSettings(context: Context) {
-    // 小米/红米系统：应用自启动管理页
-    try {
-        context.startActivity(
-            Intent().apply {
-                component = ComponentName(
-                    "com.miui.securitycenter",
-                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
-                )
-            }
-        )
-        return
-    } catch (e: Exception) {
-    }
-    // 通用：应用详情页
-    try {
-        context.startActivity(
-            Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:" + context.packageName)
-            )
-        )
-    } catch (e: Exception) {
-    }
-}
-
-// ==================== 权限状态检测 ====================
-private fun isLocationGranted(context: Context): Boolean =
-    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-
-private fun isNotificationGranted(context: Context): Boolean {
-    if (Build.VERSION.SDK_INT < 33) return true
-    return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-}
-
-private fun isBatteryOptimizationIgnored(context: Context): Boolean =
-    (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
-        .isIgnoringBatteryOptimizations(context.packageName)
-
-/** 检测 MIUI 自启动白名单（小米/红米），非 MIUI 或检测失败返回 false */
-private fun isAutoStartGranted(context: Context): Boolean {
-    try {
-        val miui = context.getSystemService("miui")
-        if (miui != null) {
-            val m = miui.javaClass.getMethod("isAppOnWhiteList", String::class.java)
-            return m.invoke(miui, context.packageName) as? Boolean ?: false
-        }
-    } catch (e: Exception) {}
-    return false
 }
 
 

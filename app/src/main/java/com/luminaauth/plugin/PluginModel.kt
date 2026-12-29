@@ -33,7 +33,7 @@ data class Plugin(
     }
 }
 
-enum class PluginSource { BUILTIN, EXTERNAL }
+enum class PluginSource { BUILTIN, EXTERNAL, GENERATED }
 
 /** 认证时序：把原来写死在代码里的等待参数交给插件声明。 */
 data class TimingDef(

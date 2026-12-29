@@ -1,6 +1,10 @@
 package com.luminaauth.ui
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -61,11 +65,22 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 页面内的 Miuix 对话框状态。 */
 private sealed interface GenDialog {
-    data class Message(val title: String, val summary: String) : GenDialog
+    data class Message(
+        val title: String,
+        val summary: String,
+        /** 失败类弹窗显示「在 GitHub 提交 Issues」入口。 */
+        val issueReport: Boolean = false,
+    ) : GenDialog
     data class Pick(val forCheck: Boolean, val showAll: Boolean) : GenDialog
     /** 一键解析前填写账号密码；密码只留在本次校验的内存里。 */
     data object Credentials : GenDialog
+    /** 提交 Issues 前确认是否同意抓取校园网认证会话。 */
+    data object ConfirmSession : GenDialog
+    /** 会话已保存到用户选择的位置，提示附到 Issue。 */
+    data object SessionSaved : GenDialog
 }
+
+private const val ISSUE_URL = "https://github.com/NekohaCatNya/LuminaAuth/issues/new"
 
 @Composable
 internal fun PluginGenPage(onPluginSaved: () -> Unit) {
@@ -102,6 +117,41 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
     // 关闭时 dialog 先变 null，再用上一份内容播滑出，避免滑出过程中变成空白框
     var lastDialog by remember { mutableStateOf<GenDialog?>(null) }
     LaunchedEffect(dialog) { if (dialog != null) lastDialog = dialog }
+
+    fun openIssuePage() {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(ISSUE_URL))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+    }
+
+    fun sessionFileName(): String =
+        "luminaauth-auth-session-" +
+            java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) +
+            ".json"
+
+    // 用户同意后让他自己选保存位置，会话只写本地，不自动上传。
+    val sessionExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val result = runCatching {
+                val out = context.contentResolver.openOutputStream(uri)
+                    ?: error("无法打开所选位置")
+                out.use { it.write(SessionCapture.toHar().toByteArray(Charsets.UTF_8)) }
+            }
+            dialog = if (result.isSuccess) {
+                GenDialog.SessionSaved
+            } else {
+                GenDialog.Message(
+                    "会话保存失败",
+                    result.exceptionOrNull()?.message ?: "未知错误",
+                    issueReport = true,
+                )
+            }
+        }
+    }
 
     val login = analysis?.all?.firstOrNull { it.index == loginIndex }
     val loginForBuild = login?.let {
@@ -185,6 +235,7 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
         if (busy) return
         val priorIsps = ispChoices
         val priorSuffix = ispInUsername
+        SessionCapture.reset("LuminaAuth 插件生成会话\n模式=一键探测\nSSID=$ssid\n")
         busy = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -209,6 +260,7 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
             busy = false
             result.onSuccess { (d, v) ->
                 applyDiscovery(d, "一键探测")
+                SessionCapture.appendSummary(probeSummary)
                 if (v != null) {
                     if (v.isps.isNotEmpty()) ispChoices = mergeIsps(v.isps, ispChoices)
                     if (v.successKeyword.isNotBlank()) successKeyword = v.successKeyword
@@ -236,6 +288,9 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                     v.loginSuccess -> "识别并校验完成"
                     else -> "识别完成，登录未通过"
                 }
+                if (validationSummary.isNotBlank()) {
+                    SessionCapture.appendSummary("校验：$validationSummary")
+                }
                 dialog = GenDialog.Message(
                     title,
                     buildString {
@@ -248,6 +303,7 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                     },
                 )
             }.onFailure {
+                SessionCapture.appendSummary("失败：没有自动识别到登录页\n${it.message ?: it.javaClass.simpleName}")
                 dialog = GenDialog.Message(
                     "没有自动识别到登录页",
                     (it.message ?: it.javaClass.simpleName) +
@@ -264,6 +320,7 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
             return
         }
         if (busy) return
+        SessionCapture.reset("LuminaAuth 插件生成会话\n模式=手动地址\n地址=$raw\nSSID=$ssid\n")
         busy = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -272,6 +329,7 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
             busy = false
             result.onSuccess { d ->
                 applyDiscovery(d, "手动地址")
+                SessionCapture.appendSummary(probeSummary)
                 val passwordWarning = (dialog as? GenDialog.Message)
                     ?.takeIf { it.title.contains("GET 登录") }?.summary
                 if (d.analysis.checkCandidates.isEmpty()) {
@@ -287,10 +345,12 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                     )
                 }
             }.onFailure {
+                SessionCapture.appendSummary("失败：地址解析失败\n${it.message ?: it.javaClass.simpleName}")
                 dialog = GenDialog.Message(
                     "地址解析失败",
                     (it.message ?: it.javaClass.simpleName) +
                         "\n\n如果这是 POST 登录接口，建议直接填登录页面地址让程序解析表单。",
+                    issueReport = true,
                 )
             }
         }
@@ -357,6 +417,10 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
             return
         }
         val warnings = HarPluginGenerator.loginConcerns(l, passKey)
+        SessionCapture.appendSummary(
+            "保存插件：id=$pluginId ssid=$ssid login=${l.method} ${l.host}${l.path} check=${c.method} ${c.host}${c.path} " +
+                "userKey=$userKey passKey=$passKey isps=${ispChoices.joinToString("/") { it.id }}"
+        )
         busy = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -406,7 +470,9 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                 )
                 onPluginSaved()
             }.onFailure {
-                dialog = GenDialog.Message("保存失败", it.message ?: it.javaClass.simpleName)
+                val msg = it.message ?: it.javaClass.simpleName
+                SessionCapture.appendSummary("保存失败：$msg")
+                dialog = GenDialog.Message("保存失败", msg, issueReport = true)
             }
         }
     }
@@ -423,6 +489,8 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                     is GenDialog.Message -> render.title
                     is GenDialog.Pick -> if (render.forCheck) "选择检测请求" else "选择登录请求"
                     is GenDialog.Credentials -> "填写登录账号"
+                    is GenDialog.ConfirmSession -> "抓取校园网认证会话？"
+                    is GenDialog.SessionSaved -> "认证会话已保存"
                     null -> ""
                 },
                 summary = when (render) {
@@ -430,13 +498,50 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                     is GenDialog.Pick -> "分数只作参考，点一条即选中"
                     is GenDialog.Credentials ->
                         "会先用一次 12 位随机凭据确认失败页，再用真实账号提交校验；密码不会保存。"
+                    is GenDialog.ConfirmSession ->
+                        "提交 Issue 前会抓取本次校园网认证会话（包含门户地址、探测/登录请求与响应内容，密码字段会自动隐藏）。" +
+                            "会话文件只会保存到你选择的位置，不会自动上传。是否同意抓取并保存？"
+                    is GenDialog.SessionSaved ->
+                        "会话文件已保存到你所选位置。请前往 GitHub 新建 Issue 描述问题，并把这份认证会话文件作为附件上传。"
                     null -> ""
                 },
                 onDismissRequest = { dialog = null },
             ) {
                 when (render) {
                     is GenDialog.Message -> {
-                        TextButton("知道了", onClick = { dialog = null }, modifier = Modifier.fillMaxWidth())
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (render.issueReport) {
+                                TextButton(
+                                    text = "在 GitHub 提交 Issues",
+                                    onClick = { dialog = GenDialog.ConfirmSession },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            TextButton("知道了", onClick = { dialog = null }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    is GenDialog.ConfirmSession -> {
+                        TextButton(
+                            text = "同意并保存",
+                            onClick = {
+                                dialog = null
+                                sessionExportLauncher.launch(sessionFileName())
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    is GenDialog.SessionSaved -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                text = "前往 GitHub 提交 Issue",
+                                onClick = {
+                                    dialog = null
+                                    openIssuePage()
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            TextButton("知道了", onClick = { dialog = null }, modifier = Modifier.fillMaxWidth())
+                        }
                     }
                     is GenDialog.Credentials -> {
                         CredentialPrompt(

@@ -9,13 +9,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.material3.Text
-import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.luminaauth.plugin.FieldType
 import com.luminaauth.plugin.IspDef
 import com.luminaauth.plugin.Plugin
@@ -70,31 +65,14 @@ fun PluginIspTabs(
     modifier: Modifier = Modifier,
 ) {
     if (isps.isEmpty()) return
-    val surfaceColor = MiuixTheme.colorScheme.surface
-    val onSurface = MiuixTheme.colorScheme.onSurface
-    val canvasBackdrop = rememberCanvasBackdrop { drawRect(surfaceColor) }
     val selectedIndex = isps.indexOfFirst { it.id == selectedId }.coerceIn(0, isps.lastIndex)
-    // LiquidBottomTabs 用 remember(selectedTabIndex) 缓存当前页，这里固定 lambda 身份，
-    // 避免拖动过程中重建导致指示块回弹
-    val indexProvider = remember(selectedIndex) { { selectedIndex } }
-    LiquidBottomTabs(
-        selectedTabIndex = indexProvider,
-        onTabSelected = { index -> isps.getOrNull(index)?.let { onSelect(it.id) } },
-        backdrop = canvasBackdrop,
-        tabsCount = isps.size,
+    val labels = remember(isps) { isps.map { it.label } }
+    // 与底部 Dock 同款的液态玻璃分段栏；不支持 RuntimeShader 时由组件内部降级
+    com.luminaauth.ui.glass.LiquidGlassTabBar(
+        labels = labels,
+        selectedIndex = selectedIndex,
+        onSelected = { index -> isps.getOrNull(index)?.let { onSelect(it.id) } },
         onDragStateChange = onControlDrag,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        isps.forEach { isp ->
-            LiquidBottomTab(onClick = { onSelect(isp.id) }) {
-                Text(
-                    isp.label,
-                    fontSize = 14.sp,
-                    color = onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
+        modifier = modifier,
+    )
 }

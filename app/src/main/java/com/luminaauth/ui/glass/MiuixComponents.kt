@@ -35,7 +35,9 @@ import top.yukonga.miuix.kmp.basic.TopAppBar
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.SolidColor
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRow
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -100,13 +102,14 @@ internal fun CollapsingPage(
 }
 
 @Composable
-private fun GlassPageTopBar(
+internal fun GlassPageTopBar(
     title: String,
     scrollBehavior: ScrollBehavior,
     onBack: () -> Unit,
     actionIcon: ImageVector? = null,
     actionDescription: String = "",
     onAction: (() -> Unit)? = null,
+    bottomContent: @Composable () -> Unit = {},
 ) {
     val backdrop = uiGlassBackdrop()
     val scrolled = remember(scrollBehavior) {
@@ -136,6 +139,30 @@ private fun GlassPageTopBar(
                 }
             }
         },
+        bottomContent = bottomContent,
+    )
+}
+
+/**
+ * 顶栏分段标签条（与 HyperIsland「应用适配」页同款）：
+ * 顶栏底部玻璃材质的分段 tab，配合 HorizontalPager 滑动切换子页面。
+ */
+@Composable
+internal fun PageTabRow(
+    tabs: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tint = MiuixTheme.colorScheme.surface
+    val sampleBackdrop = rememberLayerBackdrop { drawRect(tint) }
+    val backdrop = uiGlassBackdrop() ?: sampleBackdrop
+    GlassSegmentedTabRow(
+        tabs = tabs,
+        selectedIndex = selectedIndex,
+        onSelect = onSelect,
+        backdrop = backdrop,
+        modifier = modifier,
     )
 }
 

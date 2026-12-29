@@ -54,17 +54,30 @@ class AboutActivity : ComponentActivity() {
                                 "免 Root 提权，让后台服务跑在系统权限下",
                                 "https://github.com/RikkaApps/Shizuku",
                                 R.drawable.ic_shizuku
+                            )
+                        ),
+                        uiReferenceItems = listOf(
+                            OpenSourceItem(
+                                "SukiSU Nova",
+                                "液态玻璃分段栏、导航栏与设置项界面参考",
+                                "https://sukisu.org/",
+                                R.drawable.ic_palette
                             ),
                             OpenSourceItem(
-                                "AndroidLiquidGlass",
-                                "底部 Dock 的液态玻璃质感效果出自这里",
-                                "https://github.com/Kyant0/AndroidLiquidGlass",
-                                R.drawable.ic_liquid_glass
-                            ),
+                                "HyperIsland",
+                                "Miuix 玻璃材质、顶栏模糊与页面动效参考",
+                                "https://github.com/1812z/HyperIsland",
+                                R.drawable.ic_palette
+                            )
                         )
                     )
                     val actions = AboutScreenActions(
                         onBack = { finish() },
+                        onOpenUiReference = {
+                            startActivity(Intent(this@AboutActivity, UiReferenceActivity::class.java))
+                            @Suppress("DEPRECATION")
+                            overridePendingTransition(R.anim.ui_ref_slide_in_right, R.anim.ui_ref_slide_out_left)
+                        },
                         onOpenLink = { url ->
                             if (url.isNotEmpty()) {
                                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))

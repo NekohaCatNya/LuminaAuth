@@ -280,6 +280,10 @@ internal object PortalLoginValidator {
         }
         headerLines += "Accept-Encoding: identity"
 
+        val secrets = buildList { if (password.isNotBlank()) add(password) }
+        val captureContentType = headerLines
+            .firstOrNull { it.startsWith("Content-Type", true) }
+            ?.substringAfter(":")?.trim().orEmpty()
         val raw = runCatching {
             NativeBridge.nativeHttpRequest(
                 req.method.ifBlank { "GET" },
@@ -290,8 +294,31 @@ internal object PortalLoginValidator {
                 8000,
             )
         }.getOrElse {
-            return Resp(0, "", it.message ?: it.javaClass.simpleName)
+            val err = it.message ?: it.javaClass.simpleName
+            SessionCapture.record(
+                method = req.method.ifBlank { "GET" },
+                url = url,
+                requestHeaders = listOf("Content-Type" to captureContentType),
+                requestBody = body,
+                status = 0,
+                contentType = "",
+                responseBody = "",
+                error = err,
+                secrets = secrets,
+            )
+            return Resp(0, "", err)
         }
+        val recordObj = runCatching { JSONObject(raw) }.getOrNull()
+        SessionCapture.record(
+            method = req.method.ifBlank { "GET" },
+            url = url,
+            requestHeaders = listOf("Content-Type" to captureContentType),
+            requestBody = body,
+            status = recordObj?.optInt("code", 0) ?: 0,
+            contentType = recordObj?.optString("contentType", "").orEmpty(),
+            responseBody = recordObj?.optString("body", "").orEmpty(),
+            secrets = secrets,
+        )
         val obj = runCatching { JSONObject(raw) }.getOrElse {
             return Resp(0, "", "登录响应不是有效 JSON")
         }

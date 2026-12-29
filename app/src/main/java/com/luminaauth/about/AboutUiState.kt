@@ -9,12 +9,14 @@ data class AboutUiState(
     val versionName: String,
     val infoItems: List<InfoItem>,
     val openSourceItems: List<OpenSourceItem>,
+    val uiReferenceItems: List<OpenSourceItem> = emptyList(),
 )
 
 @Immutable
 data class AboutScreenActions(
     val onBack: () -> Unit,
     val onOpenLink: (String) -> Unit,
+    val onOpenUiReference: () -> Unit = {},
 )
 
 @Immutable

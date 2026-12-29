@@ -11,12 +11,11 @@
 #define TAG "LuminaNative"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, TAG, __VA_ARGS__)
 
-// 主日志 + 详细日志合计最多 500 条；超出后由环形缓冲覆盖最旧的一条。
-static constexpr size_t kMainLogCapacity = 300;
-static constexpr size_t kDetailLogCapacity = 200;
+// 普通日志与详细日志共用同一个 500 条环形缓冲，按写入时间统一排序；
+// 超出后覆盖最旧的一条。isDetail 参数保留仅为兼容旧 JNI 签名，不再区分缓冲。
+static constexpr size_t kLogCapacity = 500;
 
-static lumina::LogRingBuffer* g_mainLog = nullptr;
-static lumina::LogRingBuffer* g_detailLog = nullptr;
+static lumina::LogRingBuffer* g_log = nullptr;
 
 static JavaVM* g_javaVm = nullptr;
 static jclass g_httpsClass = nullptr;
@@ -28,8 +27,7 @@ extern "C" {
 
 JNIEXPORT void JNICALL
 Java_com_luminaauth_NativeBridge_nativeInit(JNIEnv* env, jclass cls) {
-    if (!g_mainLog) g_mainLog = new lumina::LogRingBuffer(kMainLogCapacity);
-    if (!g_detailLog) g_detailLog = new lumina::LogRingBuffer(kDetailLogCapacity);
+    if (!g_log) g_log = new lumina::LogRingBuffer(kLogCapacity);
     env->GetJavaVM(&g_javaVm);
     LOGD("Native bridge initialized");
 }
@@ -55,44 +53,31 @@ Java_com_luminaauth_NativeBridge_nativeRegisterHttpsTransport(JNIEnv* env, jclas
 JNIEXPORT void JNICALL
 Java_com_luminaauth_NativeBridge_nativeAddLog(JNIEnv* env, jclass cls, jstring line, jboolean isDetail) {
     const char* cstr = env->GetStringUTFChars(line, nullptr);
-    if (isDetail) {
-        g_detailLog->push(cstr);
-    } else {
-        g_mainLog->push(cstr);
-    }
+    (void)isDetail;
+    g_log->push(cstr);
     env->ReleaseStringUTFChars(line, cstr);
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_luminaauth_NativeBridge_nativeGetAllText(JNIEnv* env, jclass cls, jboolean isDetail) {
-    std::string out;
-    if (isDetail) {
-        out = g_detailLog->getAllText();
-    } else {
-        out = g_mainLog->getAllText();
-    }
+    (void)isDetail;
+    std::string out = g_log->getAllText();
     return env->NewStringUTF(out.c_str());
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_luminaauth_NativeBridge_nativeGetTailText(JNIEnv* env, jclass cls, jboolean isDetail, jint maxLines) {
+    (void)isDetail;
     std::string out;
     const size_t limit = maxLines > 0 ? static_cast<size_t>(maxLines) : 0;
-    if (isDetail) {
-        out = g_detailLog->getTailText(limit);
-    } else {
-        out = g_mainLog->getTailText(limit);
-    }
+    out = g_log->getTailText(limit);
     return env->NewStringUTF(out.c_str());
 }
 
 JNIEXPORT void JNICALL
 Java_com_luminaauth_NativeBridge_nativeClear(JNIEnv* env, jclass cls, jboolean isDetail) {
-    if (isDetail) {
-        g_detailLog->clear();
-    } else {
-        g_mainLog->clear();
-    }
+    (void)isDetail;
+    g_log->clear();
 }
 
 JNIEXPORT jstring JNICALL
