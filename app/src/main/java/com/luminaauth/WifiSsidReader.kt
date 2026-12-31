@@ -16,9 +16,8 @@ import androidx.core.content.ContextCompat
  *
  * Android 10+ 的 WifiManager.connectionInfo 已废弃且在后台/新系统上经常返回
  * <unknown ssid>，这里改用 ConnectivityManager + NetworkCapabilities.transportInfo：
- * - API 29–32 需要 ACCESS_FINE_LOCATION；
- * - API 33+ 需要 NEARBY_WIFI_DEVICES；
- * - 两种情况都要求系统定位服务处于开启状态（否则 transportInfo 里的 SSID 会被打码）。
+ * - 所有 Android 版本统一使用 ACCESS_FINE_LOCATION；
+ * - 同时要求系统定位服务处于开启状态（否则 transportInfo 里的 SSID 会被打码）。
  */
 object WifiSsidReader {
 
@@ -40,13 +39,8 @@ object WifiSsidReader {
         return s
     }
 
-    /** API 33+ 用 NEARBY_WIFI_DEVICES，API 29–32 用 ACCESS_FINE_LOCATION。 */
-    fun ssidPermission(): String =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.NEARBY_WIFI_DEVICES
-        } else {
-            Manifest.permission.ACCESS_FINE_LOCATION
-        }
+    /** 统一使用定位权限。 */
+    fun ssidPermission(): String = Manifest.permission.ACCESS_FINE_LOCATION
 
     fun hasSsidPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, ssidPermission()) == PackageManager.PERMISSION_GRANTED

@@ -964,8 +964,6 @@ class AutoLoginService : Service() {
         // 后台无权限 / 定位关闭：降级为通知用户点开，不强行认证
         if (r.permissionDenied || r.locationOff) {
             val msg = when {
-                r.permissionDenied && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
-                    "需要「附近设备」权限才能识别校园网名称，点此打开应用授权"
                 r.permissionDenied -> "需要定位权限才能识别校园网名称，点此打开应用授权"
                 else -> "定位服务已关闭，无法识别校园网名称，点此打开应用并开启定位"
             }

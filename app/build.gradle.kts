@@ -18,7 +18,7 @@ android {
         minSdk = 29
         multiDexEnabled = true
         targetSdk = targetSdkVersion
-        versionCode = 333
+        versionCode = 334
         versionName = "1.1.9"
         buildConfigField("int", "COMPILE_SDK", compileSdkVersion.toString())
 
