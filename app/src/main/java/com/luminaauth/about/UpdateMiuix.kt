@@ -112,6 +112,8 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import androidx.compose.ui.graphics.BlendMode as ComposeBlendMode
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -123,14 +125,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.luminaauth.ChannelUi
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.material.isRenderEffectSupported
+import java.util.Locale
+
+internal data class DownloadUiState(
+    val releaseUrl: String,
+    val done: Long,
+    val total: Long,
+    val speed: Long,
+)
 
 @Composable
 internal fun UpdateScreenMiuix(
     state: AboutUiState,
     stableState: ChannelUi,
     prereleaseState: ChannelUi,
+    downloadState: DownloadUiState?,
     onBack: () -> Unit,
     onRetryStable: () -> Unit,
     onRetryPrerelease: () -> Unit,
@@ -164,6 +176,7 @@ internal fun UpdateScreenMiuix(
                     state = state,
                     stableState = stableState,
                     prereleaseState = prereleaseState,
+                    downloadState = downloadState,
                     innerPadding = innerPadding,
                     topAppBarScrollBehavior = topAppBarScrollBehavior,
                     lazyListState = lazyListState,
@@ -211,6 +224,7 @@ private fun UpdateContentMiuix(
     state: AboutUiState,
     stableState: ChannelUi,
     prereleaseState: ChannelUi,
+    downloadState: DownloadUiState?,
     innerPadding: PaddingValues,
     topAppBarScrollBehavior: ScrollBehavior,
     lazyListState: LazyListState,
@@ -463,6 +477,7 @@ private fun UpdateContentMiuix(
                             useBlurButton = useBlurButton,
                             cardModifier = cardModifier,
                             buttonBackdrop = backdrop,
+                            activeDownload = downloadState,
                             onUpdate = onUpdate,
                             onRetry = onRetryStable,
                         )
@@ -476,6 +491,7 @@ private fun UpdateContentMiuix(
                             useBlurButton = useBlurButton,
                             cardModifier = cardModifier,
                             buttonBackdrop = backdrop,
+                            activeDownload = downloadState,
                             onUpdate = onUpdate,
                             onRetry = onRetryPrerelease,
                         )
@@ -495,6 +511,7 @@ private fun UpdateChannelCard(
     useBlurButton: Boolean,
     cardModifier: Modifier,
     buttonBackdrop: LayerBackdrop,
+    activeDownload: DownloadUiState?,
     onUpdate: (UpdateChecker.Release) -> Unit,
     onRetry: () -> Unit,
 ) {
@@ -524,10 +541,18 @@ private fun UpdateChannelCard(
     }
     val detailRelease = availableRelease ?: shownRelease
     val notes = detailRelease?.body.orEmpty().ifBlank { "无更新说明" }
+    val downloadUi = activeDownload?.takeIf { it.releaseUrl == availableRelease?.apkUrl }
+    val showUpdateContent = hasUpdate && downloadUi == null
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                )
+            )
             .then(cardModifier),
         colors = CardDefaults.defaultColors(
             if (useBlur) Color.Transparent else colorScheme.surfaceContainer,
@@ -589,7 +614,7 @@ private fun UpdateChannelCard(
 
             // 更新说明：检查结果回来前就随 Release 一起取好，检测到新版本后向下展开
             AnimatedVisibility(
-                visible = hasUpdate,
+                visible = showUpdateContent,
                 enter = expandVertically(
                     animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
                     expandFrom = Alignment.Top,
@@ -629,7 +654,7 @@ private fun UpdateChannelCard(
 
             // 最下方「更新并安装」：等说明展开后再淡入，按钮样式照抄 OOBE 第四页底部按钮
             AnimatedVisibility(
-                visible = hasUpdate,
+                visible = showUpdateContent,
                 enter = expandVertically(
                     animationSpec = tween(
                         durationMillis = 260,
@@ -653,10 +678,59 @@ private fun UpdateChannelCard(
                     UpdateInstallButton(
                         useBlur = useBlurButton,
                         backdrop = buttonBackdrop,
-                        enabled = availableRelease != null,
+                        enabled = availableRelease != null && activeDownload == null,
                         onClick = { availableRelease?.let(onUpdate) },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+            }
+
+            // 下载中：更新说明区域换成进度条，卡片高度弹性回缩；下方左侧大小·速度，右侧百分比
+            AnimatedVisibility(
+                visible = hasUpdate && downloadUi != null,
+                enter = expandVertically(
+                    animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top,
+                ) + fadeIn(tween(durationMillis = 220)),
+                exit = shrinkVertically(
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top,
+                ) + fadeOut(tween(durationMillis = 140)),
+            ) {
+                val d = downloadUi
+                if (d != null) {
+                    val total = if (d.total > 0L) d.total else (availableRelease?.size ?: 0L)
+                    val pct = if (total > 0L) ((d.done * 100L) / total).toInt().coerceIn(0, 100) else 0
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 0.dp)
+                            .padding(bottom = 16.dp),
+                    ) {
+                        LinearProgressIndicator(
+                            progress = if (total > 0L) {
+                                (d.done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                            } else 0f,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${formatProgressSize(d.done)}/${formatProgressSize(total)} · ${formatProgressSpeed(d.speed)}",
+                                fontSize = 12.sp,
+                                color = colorScheme.onSurfaceVariantSummary,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "$pct%",
+                                fontSize = 12.sp,
+                                color = colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -739,3 +813,27 @@ private fun UpdateActionButton(
         )
     }
 }
+
+private fun formatProgressSize(bytes: Long): String {
+    if (bytes <= 0L) return "0MB"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) {
+        return if (kb < 10.0) String.format(Locale.US, "%.1fKB", kb)
+        else String.format(Locale.US, "%.0fKB", kb)
+    }
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.1fMB", mb)
+    val gb = mb / 1024.0
+    return String.format(Locale.US, "%.2fGB", gb)
+}
+
+private fun formatProgressSpeed(bytesPerSec: Long): String {
+    if (bytesPerSec < 1024L) return "$bytesPerSec B/s"
+    val kb = bytesPerSec / 1024.0
+    if (kb < 1024.0) return "${trimProgressNumber(kb)} KB/s"
+    val mb = kb / 1024.0
+    return "${trimProgressNumber(mb)} MB/s"
+}
+
+private fun trimProgressNumber(v: Double): String =
+    String.format(Locale.US, "%.1f", v).trimEnd('0').trimEnd('.')
