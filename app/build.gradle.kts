@@ -49,7 +49,7 @@ android {
     signingConfigs {
         create("release") {
             // 签名文件与口令只保留在本地/CI Secret，仓库不提交任何密钥材料
-            storeFile = file(System.getenv("LUMINA_KEYSTORE_PATH") ?: "../schoolautologin-release.keystore")
+            System.getenv("LUMINA_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }?.let { storeFile = file(it) }
             storePassword = System.getenv("LUMINA_STORE_PASSWORD").orEmpty()
             keyAlias = "schoolautologin"
             keyPassword = System.getenv("LUMINA_KEY_PASSWORD").orEmpty()

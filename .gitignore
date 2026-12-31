@@ -11,3 +11,4 @@ keystore.properties
 .kotlin/
 libs-maven/
 app/src/main/rust/lumina-regex/target/
+*.plugin.yaml
