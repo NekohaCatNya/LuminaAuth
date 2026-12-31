@@ -64,7 +64,7 @@ fun PluginIspTabs(
     onControlDrag: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (isps.isEmpty()) return
+    if (isps.size <= 1) return
     val selectedIndex = isps.indexOfFirst { it.id == selectedId }.coerceIn(0, isps.lastIndex)
     val labels = remember(isps) { isps.map { it.label } }
     // 与底部 Dock 同款的液态玻璃分段栏；不支持 RuntimeShader 时由组件内部降级

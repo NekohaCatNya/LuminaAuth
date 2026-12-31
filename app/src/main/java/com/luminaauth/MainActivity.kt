@@ -615,7 +615,7 @@ private fun LoginPage(
                     modifier = Modifier.fillMaxWidth(),
                     label = "密码",
                 )
-                if (isps.isNotEmpty()) {
+                if (isps.size > 1) {
                     Spacer(Modifier.height(16.dp))
                     PluginIspTabs(
                         isps = isps,
