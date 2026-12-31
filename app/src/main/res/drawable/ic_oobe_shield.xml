@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  OOBE 第二页（权限设置）顶部盾牌图标。
+  按 SukiSU Nova「隐藏 SELinux 修改」开关旁的盾牌图标描摹：
+  蓝色盾牌轮廓（应用主色 #3482FF） + 十字分隔的四象限（左上、右下镂空，右上、左下实心），
+  轮廓坐标按参考图 81×95 像素逐点提取（evenOdd 镂空）。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="81dp"
+    android:height="95dp"
+    android:viewportWidth="81"
+    android:viewportHeight="95">
+    <path
+        android:fillColor="#FF3482FF"
+        android:fillType="evenOdd"
+        android:pathData="M41.5,10 Q58.866,13.387 69.8,24.8 Q70.8,26.6 70.6,29 L70.6,47 C66.229,62.341 56.546,75.875 41.5,80.5 C26.454,75.875 16.771,62.341 12.4,47 L12.4,29 Q12.2,26.6 13.2,24.8 Q24.134,13.387 41.5,10 Z M41.5,15.6 L41.5,45.6 L18.8,45.6 L18.8,27.6 Z M42,45.6 L63.5,45.6 C61.378,57.793 52.822,68.009 42,73.5 Z" />
+</vector>

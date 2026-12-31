@@ -42,9 +42,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -79,29 +76,25 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextButton
 import com.luminaauth.ui.glass.GlassAlertDialog
 import com.luminaauth.ui.WifiSsidPickerDialog
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Link
+import com.luminaauth.ui.icons.MiuixIcons
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import com.luminaauth.theme.LuminaAuthTheme
 import com.luminaauth.theme.LocalAppColors
 import top.yukonga.miuix.kmp.utils.MiuixPopupUtils
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.Icon
 
 class AdvancedSettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             LuminaAuthTheme {
-                com.luminaauth.ui.glass.BarBlurHost(
-                    enabled = top.yukonga.miuix.kmp.material.isRuntimeShaderSupported(),
-                ) {
-                    AdvancedSettingsScreen(
-                        onBack = { finish() }
-                    )
-                }
+                // 页面内部的 AdvancedSettingsScreen 自带一层 BarBlurHost，这里不再重复包裹
+                AdvancedSettingsScreen(
+                    onBack = { finish() }
+                )
             }
         }
     }
@@ -250,7 +243,8 @@ private fun AdvancedSettingsScreen(onBack: () -> Unit) {
     }
 
     com.luminaauth.ui.glass.BarBlurHost(
-        enabled = com.luminaauth.ui.glass.LocalBarBlurEnabled.current,
+        enabled = com.luminaauth.ui.glass.LocalBarBlurEnabled.current ||
+            top.yukonga.miuix.kmp.material.isRuntimeShaderSupported(),
     ) {
         Scaffold(
             containerColor = MiuixTheme.colorScheme.surface,

@@ -24,6 +24,12 @@ object NativeBridge {
     @JvmStatic external fun nativeAddLog(line: String, isDetail: Boolean)
     @JvmStatic external fun nativeGetAllText(isDetail: Boolean): String
     @JvmStatic external fun nativeGetTailText(isDetail: Boolean, maxLines: Int): String
+    /** 追加一条「已经格式化好」的日志行（跨进程转发时不再重复加时间戳）。 */
+    @JvmStatic external fun nativeAddLogRaw(line: String)
+    /** 当前环形缓冲可用的最早 / 最新序号，返回 [first, last]，空缓冲为 [0, 0]。 */
+    @JvmStatic external fun nativeLogBounds(): LongArray
+    /** 按序号区间取日志，返回 "seq\t行\n" 文本。 */
+    @JvmStatic external fun nativeLogRange(startSeq: Long, count: Int): String
     @JvmStatic external fun nativeClear(isDetail: Boolean)
     @JvmStatic external fun nativeParseDrcom(body: String): String
     /**

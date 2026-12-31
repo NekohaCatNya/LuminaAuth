@@ -236,20 +236,25 @@ private const val KEY_THEME_MODE = "theme_mode"
  * 配色或主题模式变化时自动重组 / 重建控制器，无需手动 recreate 即可即时生效。
  */
 @Composable
-fun LuminaAuthTheme(content: @Composable () -> Unit) {
+fun LuminaAuthTheme(
+    /** 引导页等固定浅色版式的页面用：忽略系统/用户深色设置，强制浅色 */
+    forceLight: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     val context = LocalContext.current
 
     // 监听调色板 / 主题模式写入，触发重组
     var tick by remember { mutableIntStateOf(0) }
     DisposableEffect(Unit) {
         val prefs = PrefUtils.prefs(context)
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == KEY_THEME_MODE || key == "monet_enabled" || (key != null && key.startsWith(PrefUtils.PALETTE_KEY_PREFIX))) {
+        val listener: (String?) -> Unit = { key ->
+            if (key == KEY_THEME_MODE || key == "monet_enabled"
+                || (key != null && key.startsWith(PrefUtils.PALETTE_KEY_PREFIX))) {
                 tick++
             }
         }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+        prefs.addListener(listener)
+        onDispose { prefs.removeListener(listener) }
     }
 
     // 主题模式直接读进程级状态，写入即触发所有页面重组，无需退出重进
@@ -262,7 +267,7 @@ fun LuminaAuthTheme(content: @Composable () -> Unit) {
         when (mode) { 1 -> false; 2 -> true; else -> null }
     } else savedDark
     val systemDark = isSystemInDarkTheme()
-    val isDark = isDarkNullable ?: systemDark
+    val isDark = if (forceLight) false else (isDarkNullable ?: systemDark)
 
     // 状态栏 / 导航栏图标随明暗切换：深色模式用浅色图标，浅色模式用深色图标，
     // 并把系统栏置透明，让 App 自身背景透出来，避免深色图标压在深色背景上看不见。
@@ -285,7 +290,15 @@ fun LuminaAuthTheme(content: @Composable () -> Unit) {
     val controller = remember(tick, mode, isDark, monetEnabled) {
         val baseLight = noMonetLightScheme()
         val baseDark = noMonetDarkScheme()
-        if (monetEnabled) {
+        if (forceLight) {
+            // 引导页固定浅色：不跟随系统，也不吃 Monet / 深色设置
+            ThemeController(
+                colorSchemeMode = ColorSchemeMode.Light,
+                lightColors = baseLight,
+                darkColors = baseDark,
+                isDark = false,
+            )
+        } else if (monetEnabled) {
             // Monet：用当前调色板的强调色生成整套配色（与改造前一致）
             ThemeController(
                 colorSchemeMode = ColorSchemeMode.MonetSystem,
@@ -307,7 +320,9 @@ fun LuminaAuthTheme(content: @Composable () -> Unit) {
         }
     }
 
-    MiuixTheme(controller = controller) {
+    // 全应用字体统一为 MiSans：Miuix 的文字样式整体替换字族
+    val miSansStyles = remember { miSansTextStyles() }
+    MiuixTheme(controller = controller, textStyles = miSansStyles) {
         // Monet 关闭时，所有自定义色一律回落到 MIUI / miuix 原生配色，避免混色 bug
         val effectiveColors = if (monetEnabled) {
             appColors

@@ -121,8 +121,7 @@ import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Back
+import com.luminaauth.ui.icons.MiuixIcons
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import com.luminaauth.ui.glass.GlassAlertDialog
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -793,7 +792,7 @@ private fun AboutContent(
 
                     Spacer(Modifier.height(12.dp))
 
-                    // UI 参考 子页面入口
+                    // 参考项目 子页面入口
                     Card(
                         modifier = Modifier
                             .padding(horizontal = 12.dp)
@@ -827,7 +826,7 @@ private fun AboutContent(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    painter = painterResource(id = R.drawable.ic_palette),
+                                    imageVector = MiuixIcons.Link,
                                     contentDescription = null,
                                     tint = colorScheme.onSurface,
                                     modifier = Modifier.size(22.dp)
@@ -835,7 +834,7 @@ private fun AboutContent(
                             }
                             Spacer(Modifier.size(16.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("UI 参考", fontSize = 15.sp, color = colorScheme.onSurface)
+                                Text("参考项目", fontSize = 15.sp, color = colorScheme.onSurface)
                                 Text(
                                     "界面与动效参考的开源项目",
                                     fontSize = 12.sp,

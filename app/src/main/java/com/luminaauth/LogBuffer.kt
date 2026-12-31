@@ -37,6 +37,7 @@ object LogBuffer {
     fun add(tag: String, message: String) {
         val line = format(tag, message)
         NativeBridge.nativeAddLog(line, false)
+        com.luminaauth.bridge.LogForwarder.submit(line)
         notifyListener()
     }
 
@@ -44,6 +45,7 @@ object LogBuffer {
     fun addDetail(tag: String, message: String) {
         val line = format(tag, message)
         NativeBridge.nativeAddLog(line, true)
+        com.luminaauth.bridge.LogForwarder.submit(line)
         notifyListener()
     }
 
@@ -52,6 +54,25 @@ object LogBuffer {
 
     @JvmStatic
     fun getDetailAllText(): String = NativeBridge.nativeGetAllText(true)
+
+    /** 当前环形缓冲边界：[最早序号, 最新序号]；空缓冲为 [0,0]。 */
+    @JvmStatic
+    fun bounds(): LongArray =
+        if (NativeBridge.isNativeAvailable()) NativeBridge.nativeLogBounds() else longArrayOf(0L, 0L)
+
+    /** 按序号区间取日志（"seq\t行\n"），供日志页按滚动方向按需拉取。 */
+    @JvmStatic
+    fun range(startSeq: Long, count: Int): String =
+        if (NativeBridge.isNativeAvailable()) NativeBridge.nativeLogRange(startSeq, count) else ""
+
+    /** 追加已格式化的行（跨进程转发时使用，避免重复加时间戳前缀）。 */
+    @JvmStatic
+    fun addRaw(line: String): Boolean {
+        if (!NativeBridge.isNativeAvailable()) return false
+        NativeBridge.nativeAddLogRaw(line)
+        notifyListener()
+        return true
+    }
 
     /** 日志页只取尾部若干行，避免主线程反复复制整份缓冲。 */
     @JvmStatic

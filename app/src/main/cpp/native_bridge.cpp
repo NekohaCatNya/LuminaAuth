@@ -11,9 +11,9 @@
 #define TAG "LuminaNative"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, TAG, __VA_ARGS__)
 
-// 普通日志与详细日志共用同一个 500 条环形缓冲，按写入时间统一排序；
+// 普通日志与详细日志共用同一个 1000 条环形缓冲，按写入时间统一排序；
 // 超出后覆盖最旧的一条。isDetail 参数保留仅为兼容旧 JNI 签名，不再区分缓冲。
-static constexpr size_t kLogCapacity = 500;
+static constexpr size_t kLogCapacity = 1000;
 
 static lumina::LogRingBuffer* g_log = nullptr;
 
@@ -48,6 +48,33 @@ Java_com_luminaauth_NativeBridge_nativeRegisterHttpsTransport(JNIEnv* env, jclas
         env->DeleteGlobalRef(g_httpsClass);
         g_httpsClass = nullptr;
     }
+}
+
+JNIEXPORT void JNICALL
+Java_com_luminaauth_NativeBridge_nativeAddLogRaw(JNIEnv* env, jclass cls, jstring line) {
+    if (!g_log || line == nullptr) return;
+    const char* cstr = env->GetStringUTFChars(line, nullptr);
+    if (cstr == nullptr) return;
+    g_log->push(cstr);
+    env->ReleaseStringUTFChars(line, cstr);
+}
+
+JNIEXPORT jlongArray JNICALL
+Java_com_luminaauth_NativeBridge_nativeLogBounds(JNIEnv* env, jclass cls) {
+    uint64_t first = 0, last = 0;
+    if (g_log) g_log->bounds(first, last);
+    jlongArray out = env->NewLongArray(2);
+    if (out == nullptr) return nullptr;
+    jlong vals[2] = {(jlong)first, (jlong)last};
+    env->SetLongArrayRegion(out, 0, 2, vals);
+    return out;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeLogRange(JNIEnv* env, jclass cls, jlong startSeq, jint count) {
+    if (!g_log || count <= 0) return env->NewStringUTF("");
+    std::string out = g_log->getRange((uint64_t)startSeq, (size_t)count);
+    return env->NewStringUTF(out.c_str());
 }
 
 JNIEXPORT void JNICALL

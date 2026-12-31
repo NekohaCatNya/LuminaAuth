@@ -1,5 +1,6 @@
 package com.luminaauth
 import android.Manifest
+import com.luminaauth.bridge.LogBridge
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -21,12 +22,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,14 +64,15 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
-import androidx.compose.material3.Icon
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,6 +83,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.onSizeChanged
@@ -84,8 +92,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -97,6 +103,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import rikka.shizuku.Shizuku
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Button
@@ -104,11 +111,7 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Switch
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
-import top.yukonga.miuix.kmp.icon.extended.Home
-import top.yukonga.miuix.kmp.icon.extended.Notes
-import top.yukonga.miuix.kmp.icon.extended.Settings as SettingsIcon
+import com.luminaauth.ui.icons.MiuixIcons
 import androidx.compose.runtime.CompositionLocalProvider
 import com.luminaauth.ui.PluginGenPage
 import com.luminaauth.ui.SettingsPageGlass
@@ -135,6 +138,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import com.luminaauth.theme.MiSansFontFamily
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -145,6 +149,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         AppContext.init(this)
         super.onCreate(savedInstanceState)
+        // 首次启动先走应用内引导（OOBE）
+        if (PrefUtils.isOobePending(this)) {
+            if (CrashLog.peek() == null) {
+                startActivity(android.content.Intent(this, com.luminaauth.oobe.OobeActivity::class.java))
+                finish()
+                return
+            }
+        }
         // 清理上次更新残留的安装包
         UpdateChecker.cleanupStale(this)
         // 每次启动自动重绑通知监听：
@@ -218,7 +230,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // 首启引导分流时本页会立刻 finish，别再去碰服务与前台状态
+        if (isFinishing || isDestroyed) return
         foreground = true
+        // 服务独立进程后，两边的静态状态互不可见：界面是否在前台要落盘给服务看
+        PrefUtils.setUpForeground(this, true)
+        // 冷启动/回前台时主动取一次服务进程写下的认证状态快照，避免界面停在旧状态
+        syncAuthStateFromStore()
         // 兜底：自动认证已开启但前台服务不在运行时，打开 App 即重新拉起服务
         try {
             if (PrefUtils.isAutoAuthEnabled(this) && !isAutoLoginServiceRunning()) {
@@ -238,6 +256,23 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         foreground = false
+        PrefUtils.setUpForeground(this, false)
+    }
+
+    /** 认证状态快照由服务进程落盘，界面进程启动时主动对齐一次（等价于向服务要一次快照）。 */
+    private fun syncAuthStateFromStore() {
+        runCatching {
+            val ord = PrefUtils.loadAuthState(this)
+            val ts = PrefUtils.getAuthStateTime(this)
+            if (ord < 0 || ord >= AuthStatus.values().size || ts <= 0L) return
+            // 超过 15 分钟的快照不再可信，交给服务重新判定
+            if (System.currentTimeMillis() - ts > 15 * 60 * 1000L) return
+            val target = AuthStatus.values()[ord]
+            if (AuthGlobalState.currentStatus != target) {
+                AuthGlobalState.restore(target)
+                LogBuffer.addDetail("STATE", "ui_sync s=$target age=" + (System.currentTimeMillis() - ts) / 1000)
+            }
+        }
     }
 
     /** 检查自动认证前台服务是否在运行（Android 8+ 仅返回本应用自己的服务，正好适用） */
@@ -496,7 +531,7 @@ fun SchoolAutologinApp() {
             onTabSelected = { mainPagerState.animateToPage(it) },
             items = listOf(
                 top.yukonga.miuix.kmp.basic.NavigationItem(
-                    icon = androidx.compose.ui.graphics.vector.ImageVector.vectorResource(R.drawable.ic_cottage),
+                    icon = MiuixIcons.HomeScreen,
                     label = "主页",
                 ),
                 top.yukonga.miuix.kmp.basic.NavigationItem(
@@ -504,11 +539,11 @@ fun SchoolAutologinApp() {
                     label = "生成",
                 ),
                 top.yukonga.miuix.kmp.basic.NavigationItem(
-                    icon = androidx.compose.ui.graphics.vector.ImageVector.vectorResource(R.drawable.ic_article),
+                    icon = MiuixIcons.Log1,
                     label = "日志",
                 ),
                 top.yukonga.miuix.kmp.basic.NavigationItem(
-                    icon = androidx.compose.ui.graphics.vector.ImageVector.vectorResource(R.drawable.ic_settings),
+                    icon = MiuixIcons.Settings,
                     label = "设置",
                 ),
             ),
@@ -632,28 +667,38 @@ private fun LoginPage(
     }
 }
 
+/** 日志页统一复制入口：写剪贴板 + 吐司；空内容不覆盖剪贴板。 */
+private fun copyText(context: Context, text: String, tip: String) {
+    if (text.isBlank()) return
+    runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("LuminaAuth 日志", text))
+        Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
+    }
+}
+
 private fun String.nonEmptyLines(): List<String> =
     lineSequence().filter { it.isNotEmpty() }.toList()
 
-/** 复制/导出时才读取完整日志；界面刷新只取尾部。普通/详细日志已在原生层统一缓冲，无需再合并。 */
-private fun fullLogText(): String =
-    LogBuffer.getAllText().nonEmptyLines().joinToString("\n")
+/** 复制/导出时才读取完整日志：日志由服务进程持有，这里跨进程取一次全量。 */
+private fun fullLogText(context: android.content.Context): String =
+    LogBridge.allText(context).nonEmptyLines().joinToString("\n")
 
-private const val LOG_CACHE_LINES = 500
-private const val LOG_INITIAL_VISIBLE_LINES = 100
-private const val LOG_PAGE_STEP = 100
+/** 界面窗口上限与服务侧环形缓冲一致：超出就丢最旧的已加载行。 */
+private const val LOG_WINDOW_MAX = 1000
+private const val LOG_INITIAL_ROWS = 100
+/** 向上一次预取的行数（视觉上仍逐条进入列表）。 */
+private const val LOG_PREFETCH_UP = 20
+/** 向下一次拉取的行数。 */
+private const val LOG_PREFETCH_DOWN = 60
+/** 实时模式下轮询新日志的间隔。 */
+private const val LOG_POLL_MS = 700L
 
-/** 一条日志在界面上的最小模型。 */
-private data class LogPageLine(val text: String)
+/** 一条日志在界面上的最小模型：序号用于游标与列表 key，不再需要 page 概念。 */
+private data class LogRow(val seq: Long, val text: String)
 
-/**
- * 普通日志与详细日志共用同一个 500 条环形缓冲，直接按写入时间（即时间先后）返回。
- */
-private fun loadLogPageLines(): List<LogPageLine> {
-    val all = LogBuffer.getTailText(false, LOG_CACHE_LINES).nonEmptyLines()
-    // 时间正序：第一条最早的在顶部，最新一条在底部。
-    return all.map { LogPageLine(it) }
-}
+private fun List<Pair<Long, String>>.toRows(): List<LogRow> =
+    map { LogRow(it.first, it.second) }
 
 @Composable
 private fun LogPage() {
@@ -662,40 +707,134 @@ private fun LogPage() {
     val secondary = MiuixTheme.colorScheme.onSurfaceContainerVariant
     val boxBg = MiuixTheme.colorScheme.surfaceContainer
     val errorColor = Color(0xFFEF4444)
-    var logVersion by remember { mutableIntStateOf(0) }
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val refreshPending = remember { AtomicBoolean(false) }
-    val disposed = remember { AtomicBoolean(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // 日志监听只跟随日志页生命周期：离开本页/退到后台立刻解绑，避免后台轮询日志
-    // 持续驱动 Compose 重组，也避免把已销毁的 Activity/Composition 留在监听器里。
+    // 已加载窗口：[rows.first().seq, rows.last().seq]；窗口本身最多 LOG_WINDOW_MAX 条。
+    var rows by remember { mutableStateOf<List<LogRow>>(emptyList()) }
+    var firstAvail by remember { mutableLongStateOf(0L) }
+    var lastAvail by remember { mutableLongStateOf(0L) }
+    var hasLoaded by remember { mutableStateOf(false) }
+    // 实时模式：停在底部时新日志自动追加；用户一旦上滑就看历史，不再被拽回底部。
+    var autoScroll by remember { mutableStateOf(true) }
+    var loadingUp by remember { mutableStateOf(false) }
+    var loadingDown by remember { mutableStateOf(false) }
+    // 页面每次回到前台 +1：重新拉一屏，避免 ON_STOP 丢掉窗口后回来空白
+    var resumeGen by remember { mutableIntStateOf(0) }
+    // 本进程写日志时给轮询一个加速信号（服务进程的日志靠轮询）
+    var pollTick by remember { mutableIntStateOf(0) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    // 是否停在底部：实时追加只在“停在底部”时发生。
+    // 这里只读不写 autoScroll —— 之前用 isScrollInProgress 反向翻 autoScroll，
+    // 程序自身贴底滚动也会被当成用户上滑，结果自动滚动被自己关掉，表现就是“自动滚动失效”。
+    var atBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            info.totalItemsCount > 0 && last >= info.totalItemsCount - 1
+        }.collect { atBottom = it }
+    }
+
+    suspend fun refreshBounds() {
+        val b = withContext(Dispatchers.IO) { LogBridge.bounds(context) }
+        firstAvail = b.getOrElse(0) { 0L }
+        lastAvail = b.getOrElse(1) { 0L }
+    }
+
+    /** 首屏：拉到最新一屏（最多 100 条），底部对齐。 */
+    suspend fun loadLatest() {
+        refreshBounds()
+        if (lastAvail <= 0L) {
+            rows = emptyList()
+            hasLoaded = true
+            return
+        }
+        val start = (lastAvail - LOG_INITIAL_ROWS + 1).coerceAtLeast(1L)
+        val fetched = withContext(Dispatchers.IO) {
+            LogBridge.range(context, start, (lastAvail - start + 1).toInt())
+        }.toRows()
+        rows = fetched
+        hasLoaded = true
+    }
+
+    /** 向上翻：按需拉更早的一批，逐条插到头部；到最早可用条目就停。 */
+    suspend fun loadOlder() {
+        if (loadingUp) return
+        if (rows.isEmpty()) return
+        if (rows.first().seq <= firstAvail) return
+        loadingUp = true
+        try {
+            val end = rows.first().seq - 1
+            val start = (end - LOG_PREFETCH_UP + 1).coerceAtLeast(firstAvail)
+            val fetched = withContext(Dispatchers.IO) {
+                LogBridge.range(context, start, (end - start + 1).toInt())
+            }.toRows().filter { it.seq < rows.first().seq }
+            // 视觉上逐条进入：一条条插到头部，等价于“边滑边加载”
+            for (row in fetched.asReversed()) {
+                // 头部插入更早的行：服务侧缓冲本身最多 1000 条，窗口不会因此超限
+                rows = listOf(row) + rows
+                delay(12)
+            }
+        } finally {
+            loadingUp = false
+        }
+    }
+
+    /** 向下翻 / 实时追加：拉更新的一批；超出 1000 条窗口就丢最旧的。 */
+    suspend fun loadNewer() {
+        if (loadingDown) return
+        loadingDown = true
+        try {
+            val from = rows.lastOrNull()?.seq ?: run { loadLatest(); return }
+            refreshBounds()
+            if (lastAvail <= from) return
+            val start = from + 1
+            val count = minOf(lastAvail - start + 1, LOG_PREFETCH_DOWN.toLong()).toInt()
+            val fetched = withContext(Dispatchers.IO) { LogBridge.range(context, start, count) }
+                .toRows().filter { it.seq > from }
+            if (fetched.isEmpty()) return
+            var merged = rows + fetched
+            if (merged.size > LOG_WINDOW_MAX) {
+                merged = merged.subList(merged.size - LOG_WINDOW_MAX, merged.size).toList()
+            }
+            rows = merged
+            if (autoScroll) listState.scrollToItem(rows.size)
+        } finally {
+            loadingDown = false
+        }
+    }
+
+    // 监听只跟随日志页生命周期：离开本页/退后台立刻解绑，避免后台重组。
     DisposableEffect(lifecycleOwner) {
-        disposed.set(false)
+        val mainHandler = Handler(Looper.getMainLooper())
+        val refreshPending = AtomicBoolean(false)
+        val disposed = AtomicBoolean(false)
         val refresh = Runnable {
             refreshPending.set(false)
-            if (!disposed.get()) logVersion++
+            // 新日志到达：自动滚动模式下让轮询立刻补一刀，不必等下一个 700ms
+            if (!disposed.get()) pollTick++
         }
         val listener = object : LogBuffer.LogListener {
             override fun onLogUpdated() {
                 if (disposed.get()) return
-                // 日志可能来自后台服务线程；合并到主线程并限制刷新频率。
-                if (refreshPending.compareAndSet(false, true)) {
-                    mainHandler.postDelayed(refresh, 300)
-                }
+                if (refreshPending.compareAndSet(false, true)) mainHandler.postDelayed(refresh, 300)
             }
         }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     LogBuffer.setListener(listener)
-                    // 后台期间日志仍在累积；回来先取一次最新内容，不用等下一条日志。
-                    logVersion++
+                    resumeGen++
                 }
                 Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> {
                     LogBuffer.clearListener(listener)
                     mainHandler.removeCallbacks(refresh)
                     refreshPending.set(false)
+                    // 页面不可见就丢掉窗口：已格式化的行在后台没有用处
+                    rows = emptyList()
+                    hasLoaded = false
                 }
                 else -> Unit
             }
@@ -709,77 +848,60 @@ private fun LogPage() {
             lifecycleOwner.lifecycle.removeObserver(observer)
             LogBuffer.clearListener(listener)
             mainHandler.removeCallbacks(refresh)
-            refreshPending.set(false)
         }
     }
 
-    // 日志页不再按整份文本 Composable：只保留最多 500 行快照，首屏暴露 100 行，
-    // 向上翻到边界再追加 100 行；LazyColumn 自动销毁离开视口的行。
-    var logLines by remember { mutableStateOf<List<LogPageLine>>(emptyList()) }
-    var visibleCount by remember { mutableIntStateOf(LOG_INITIAL_VISIBLE_LINES) }
-    var hasLoaded by remember { mutableStateOf(false) }
-    var autoScroll by remember { mutableStateOf(true) }
-    val listState = rememberLazyListState()
+    // 首屏/回前台加载：可见且还没加载过才拉，页面不可见不产生任何 IPC。
+    LaunchedEffect(resumeGen) {
+        while (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            delay(120)
+        }
+        if (!hasLoaded) loadLatest()
+        // 列表第 0 项是状态条，最后一行索引就是 rows.size
+        if (rows.isNotEmpty()) listState.scrollToItem(rows.size)
+    }
 
-    // 退到后台就丢掉日志快照：500 条已格式化的行在后台没有任何用处，
-    // 留着只会让服务常驻进程长期占住这部分堆内存。
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                logLines = emptyList()
-                hasLoaded = false
-                visibleCount = LOG_INITIAL_VISIBLE_LINES
+    // 实时轮询：只在页面可见时跑；停在底部才自动追加，否则只更新可用边界。
+    LaunchedEffect(pollTick) {
+        while (true) {
+            delay(LOG_POLL_MS)
+            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) continue
+            refreshBounds()
+            val last = rows.lastOrNull()?.seq ?: 0L
+            // 服务进程重启过：序号从头开始，窗口里的旧行已经不可能再追上，直接重新拉一屏
+            if (last > 0L && lastAvail in 1L until last) {
+                loadLatest()
+                if (autoScroll && rows.isNotEmpty()) listState.scrollToItem(rows.size)
+                continue
+            }
+            if (lastAvail > last && rows.isNotEmpty()) {
+                // 只有“开着自动滚动 + 用户就停在底部”才追加，滑上去看历史时不动
+                if (autoScroll && atBottom) loadNewer()
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(logVersion, autoScroll) {
-        val oldSize = logLines.size
-        val next = withContext(Dispatchers.Default) { loadLogPageLines() }
-        logLines = next
-        hasLoaded = true
-        if (autoScroll) {
-            visibleCount = minOf(LOG_INITIAL_VISIBLE_LINES, next.size)
-        } else {
-            // 暂停滚动时保留已经加载的窗口范围，不因为新日志到来把旧行丢掉。
-            val added = (next.size - oldSize).coerceAtLeast(0)
-            visibleCount = (visibleCount + added).coerceIn(0, next.size)
+    // 滚动方向驱动加载：接近顶部往早拉，接近底部往新拉；边界处直接停，不空转。
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val first = info.visibleItemsInfo.firstOrNull()?.index ?: -1
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            Triple(first, last, info.totalItemsCount)
+        }.collect { (first, last, total) ->
+            if (first in 0..1) loadOlder()
+            if (total > 0 && last >= total - 2) loadNewer()
         }
     }
 
-    // 时间正序（最新在最后）：只保留尾部 visibleCount 行，第一条从顶部开始排。
-    val visibleStart = (logLines.size - visibleCount).coerceAtLeast(0)
-    val visibleLines = remember(logLines, visibleStart) {
-        logLines.subList(visibleStart, logLines.size)
-    }
 
-    // 等新的列表完成一次布局后再贴底（最新一条在底部），避免 scrollToItem 在旧列表上执行成空操作。
-    LaunchedEffect(logLines, autoScroll, visibleStart) {
-        if (autoScroll && visibleLines.isNotEmpty()) listState.scrollToItem(visibleLines.size)
-    }
-
-    // 滑到顶部附近时把更早的一页加进来，并补偿滚动位置，画面不跳动。
-    var pendingPrepend by remember { mutableIntStateOf(0) }
-    LaunchedEffect(listState, visibleCount, logLines.size) {
-        if (visibleCount >= logLines.size) return@LaunchedEffect
-        snapshotFlow { listState.firstVisibleItemIndex }
-            .collect { first ->
-                if (pendingPrepend == 0 && first <= 1 && visibleCount < logLines.size) {
-                    val oldStart = (logLines.size - visibleCount).coerceAtLeast(0)
-                    val nextCount = minOf(visibleCount + LOG_PAGE_STEP, logLines.size)
-                    val newStart = (logLines.size - nextCount).coerceAtLeast(0)
-                    pendingPrepend = oldStart - newStart
-                    visibleCount = nextCount
-                }
-            }
-    }
-    LaunchedEffect(visibleLines, pendingPrepend) {
-        if (pendingPrepend > 0) {
-            listState.scrollToItem(listState.firstVisibleItemIndex + pendingPrepend)
-            pendingPrepend = 0
-        }
+    // 长按复制：行级 combinedClickable 与列表级兜底共用，400ms 内只认一次，避免双份吐司
+    var lastCopyAt by remember { mutableLongStateOf(0L) }
+    fun copyRow(text: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastCopyAt < 400L) return
+        lastCopyAt = now
+        copyText(context, text, "已复制该行日志")
     }
 
     fun stamp(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -791,29 +913,41 @@ private fun LogPage() {
     }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri -> if (uri != null) writeTo(uri, fullLogText()) }
+    ) { uri ->
+        if (uri != null) {
+            val text = fullLogText(context)
+            writeTo(uri, text)
+        }
+    }
 
     com.luminaauth.ui.glass.CollapsingPage(title = "日志") {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ActionChip(if (autoScroll) "暂停滚动" else "自动滚动", Modifier.weight(1.25f)) {
                     autoScroll = !autoScroll
+                    if (autoScroll) {
+                        // 恢复实时：先把最新一段补齐，再贴到底部继续自动追加
+                        scope.launch {
+                            loadNewer()
+                            if (rows.isNotEmpty()) listState.scrollToItem(rows.size)
+                        }
+                    }
                 }
                 ActionChip("复制", Modifier.weight(0.85f)) {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("LuminaAuth 日志", fullLogText()))
-                    Toast.makeText(context, "日志已复制", Toast.LENGTH_SHORT).show()
+                    copyText(context, fullLogText(context), "日志已复制")
                 }
                 ActionChip("导出", Modifier.weight(0.85f)) {
                     exportLauncher.launch("lumina_run_${stamp()}.log")
                 }
                 ActionChip("清空", Modifier.weight(0.85f)) {
-                    LogBuffer.clearAll()
+                    LogBridge.clear(context)
+                    rows = emptyList()
+                    firstAvail = 0L
+                    lastAvail = 0L
                 }
             }
         }
         item {
-            // 固定预览框；内部是真正的懒加载列表，而不是一整块 Text 的嵌套滚动。
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -826,20 +960,54 @@ private fun LogPage() {
                     !hasLoaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("正在加载日志…", fontSize = 12.sp, color = secondary)
                     }
-                    logLines.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    rows.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("暂无日志", fontSize = 12.sp, color = secondary)
                     }
                     else -> LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            // 兜底：行内手势万一被外层滚动吃掉，这里按触点位置直接定位到行再复制
+                            // key 必须是 Unit：用 rows 当 key 的话，每来一条新日志都会重启手势，
+                            // 长按会被打断（这正是上一版“长按没反应”的原因之一）
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val noUp = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            val change = ev.changes.firstOrNull { it.id == down.id }
+                                                ?: return@withTimeoutOrNull false
+                                            if (!change.pressed) return@withTimeoutOrNull false
+                                            if (change.positionChange().getDistance() >
+                                                viewConfiguration.touchSlop
+                                            ) return@withTimeoutOrNull false
+                                        }
+                                        @Suppress("UNREACHABLE_CODE") false
+                                    }
+                                    if (noUp == null) {
+                                        val y = down.position.y
+                                        val hit = listState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { y >= it.offset && y <= it.offset + it.size }
+                                        val seq = hit?.key as? Long
+                                        val text = seq?.let { q -> rows.firstOrNull { it.seq == q }?.text }
+                                        if (text != null) copyRow(text)
+                                    }
+                                }
+                            },
                         contentPadding = PaddingValues(vertical = 4.dp),
                     ) {
                         item(key = "log_window_status") {
+                            // LazyColumn 的行内容是延迟组合的：rows 被清空（重新拉取/切页）后，
+                            // 这一行仍可能再组合一次，直接用 rows.first() 会抛
+                            // NoSuchElementException: List is empty.，这里必须走 firstOrNull()
+                            val head = rows.firstOrNull()
+                            val atEarliest = head == null || head.seq <= firstAvail
                             Text(
-                                if (visibleLines.size < logLines.size) {
-                                    "已加载 ${visibleLines.size}/${logLines.size} 条 · 向上滑动加载更早"
+                                if (atEarliest) {
+                                    "已到最早可用日志 · 当前 ${rows.size} 条"
                                 } else {
-                                    "已加载全部 ${logLines.size} 条"
+                                    "已加载 ${rows.size} 条 · 向上滑动加载更早"
                                 },
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                                 fontSize = 10.sp,
@@ -847,27 +1015,37 @@ private fun LogPage() {
                                 textAlign = TextAlign.Center,
                             )
                         }
-                        items(visibleLines) { line ->
+                        items(rows, key = { it.seq }) { row ->
                             val text = remember(
-                                line.text, onSurface, secondary, errorColor,
+                                row.text, onSurface, secondary, errorColor,
                             ) {
                                 buildLogLine(
-                                    raw = line.text,
+                                    raw = row.text,
                                     onSurface = onSurface,
                                     secondary = secondary,
                                     errorColor = errorColor,
                                     dim = false,
                                 )
                             }
-                            SelectionContainer {
-                                Text(
-                                    text,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = onSurface,
-                                )
-                            }
+                            // 长按整行直接进剪贴板。
+                            // 不再用 SelectionContainer：这个页面是「嵌套滚动里的懒加载列表」，
+                            // 系统的长按选中工具栏会被列表滚动手势打断（长按没反应 / 工具栏一闪就没）。
+                            // 行级用 combinedClickable（标准按压手势，和列表滚动兼容），
+                            // 列表级再兜一层长按，双保险。
+                            Text(
+                                text,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = {},
+                                        onLongClick = { copyRow(row.text) },
+                                    )
+                                    .padding(vertical = 1.dp),
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                fontFamily = MiSansFontFamily,
+                                color = onSurface,
+                            )
                         }
                     }
                 }
@@ -895,9 +1073,10 @@ private fun ActionChip(label: String, modifier: Modifier = Modifier, onClick: ()
 
 @androidx.compose.runtime.Composable
 private fun CrashScreen(text: String) {
-    androidx.compose.material3.Surface(
-        color = androidx.compose.ui.graphics.Color(0xFF101010),
-        modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+    androidx.compose.foundation.layout.Box(
+        modifier = androidx.compose.ui.Modifier
+            .fillMaxSize()
+            .background(androidx.compose.ui.graphics.Color(0xFF101010)),
     ) {
         androidx.compose.foundation.layout.Column(
             modifier = androidx.compose.ui.Modifier
@@ -905,17 +1084,17 @@ private fun CrashScreen(text: String) {
                 .verticalScroll(androidx.compose.foundation.rememberScrollState())
                 .padding(16.dp),
         ) {
-            androidx.compose.material3.Text(
-                text = "上次崩溃日志（截图发我）",
+            Text(
+                text = "上次崩溃日志",
                 color = androidx.compose.ui.graphics.Color(0xFFFF6B6B),
                 fontSize = 16.sp,
             )
             androidx.compose.foundation.layout.Spacer(Modifier.height(12.dp))
-            androidx.compose.material3.Text(
+            Text(
                 text = text,
                 color = androidx.compose.ui.graphics.Color(0xFFEDEDED),
                 fontSize = 11.sp,
-                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                fontFamily = MiSansFontFamily,
             )
         }
     }

@@ -26,6 +26,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 应用内更新：安装下载好的 APK 必需 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- HyperCeiler 原版 OOBE「权限设置」页声明的应用列表权限（原版 manifest 同款，未授予时仅该条目显示未授权） -->
+    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
 
     <!-- 覆盖 miuix-blur 的 minSdk 33 要求：安卓 10-12 可安装运行，但玻璃效果需 API 33+ -->
     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
@@ -46,13 +48,26 @@
         </activity>
         <activity android:name=".AboutActivity" android:exported="false" android:label="关于" />
         <activity android:name=".AdvancedSettingsActivity" android:exported="false" android:label="高级设置" />
-        <activity android:name=".UiReferenceActivity" android:exported="false" android:label="UI 参考" />
+        <activity android:name=".UiReferenceActivity" android:exported="false" android:label="参考项目" />
         <activity android:name=".theme.ThemeSettingsActivity" android:exported="false" android:label="主题与配色" />
+
+        <!-- 应用内首次启动引导（OOBE，Compose Kotlin） -->
+        <activity
+            android:name=".oobe.OobeActivity"
+            android:exported="false" />
+        <activity
+            android:name=".oobe.OobeSecondActivity"
+            android:exported="false" />
+        <activity
+            android:name=".oobe.OobeFourthActivity"
+            android:exported="false" />
+
 
         <!-- 常驻前台服务：后台监听 WiFi 变化并自动登录（解决进程被杀收不到广播） -->
         <service
             android:name=".AutoLoginService"
             android:exported="false"
+            android:process=":autologin"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -62,7 +77,8 @@
         <!-- WiFi 自动登录广播接收器：监听网络/连接状态变化 -->
         <receiver
             android:name=".AutoLoginReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:process=":autologin">
             <intent-filter>
                 <action android:name="android.net.wifi.STATE_CHANGE" />
                 <action android:name="android.net.wifi.SUPPLICANT_CONNECTION_CHANGE" />
@@ -72,13 +88,26 @@
         <!-- 开机自启接收器：开机/应用更新后自动恢复自动认证服务 -->
         <receiver
             android:name=".BootReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:process=":autologin">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <!-- 跨进程桥：日志与认证会话都由 :autologin 进程持有，界面进程通过 call() 按需拉取 -->
+        <provider
+            android:name=".bridge.LuminaLogProvider"
+            android:authorities="${applicationId}.logbridge"
+            android:exported="false"
+            android:process=":autologin" />
+        <provider
+            android:name=".bridge.LuminaSessionProvider"
+            android:authorities="${applicationId}.sessionbridge"
+            android:exported="false"
+            android:process=":autologin" />
+
         <!-- Shizuku Provider：Shizuku 管理器通过此 Provider 识别本应用 -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

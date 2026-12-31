@@ -26,6 +26,8 @@ class GatewayNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
+        // 服务在 :autologin 进程里看不到这里的 static，连接状态必须落盘
+        PrefUtils.setListenerConnected(this, true)
         LogBuffer.add("NTFY", "listener connected=1")
         // 连接恢复后，清理监听断连期间残留的"登录到WLAN网络"类通知
         // （延迟一小段，等系统通知列表稳定后再扫描）
@@ -41,6 +43,7 @@ class GatewayNotificationListener : NotificationListenerService() {
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         if (instance === this) instance = null
+        PrefUtils.setListenerConnected(this, false)
         LogBuffer.add("NTFY", "listener connected=0")
     }
 
@@ -162,7 +165,13 @@ class GatewayNotificationListener : NotificationListenerService() {
 
         /** 通知监听服务当前是否已连接（进程内 instance 是否存活） */
         @JvmStatic
-        fun isListenerConnected(): Boolean = instance != null
+        fun isListenerConnected(): Boolean {
+            if (instance != null) return true
+            // 服务跑在 :autologin 进程，看不到这里的实例；以落盘标记为准，
+            // 否则服务每次启动都误判“未连接”去做重绑（旧版会因此跳系统设置页）。
+            val ctx = runCatching { AppContext.get() }.getOrNull() ?: return false
+            return PrefUtils.isListenerConnectedFlag(ctx)
+        }
 
         /**
          * 请求系统重新绑定通知监听服务：
@@ -176,11 +185,23 @@ class GatewayNotificationListener : NotificationListenerService() {
          * 整个恢复流程在后台线程执行，不阻塞主线程调用方（设置页 LaunchedEffect 在主线程）。
          * 由服务启动 / 设置页 / 定时守护调用，静默请求、无副作用。
          */
+        /** 系统里是否已经授予“通知使用权”（未授权时重绑毫无意义，做了只会白折腾）。 */
+        fun hasNotificationAccess(context: Context): Boolean = runCatching {
+            androidx.core.app.NotificationManagerCompat
+                .getEnabledListenerPackages(context)
+                .contains(context.packageName)
+        }.getOrDefault(false)
+
         @JvmStatic
         fun requestRebind(context: Context) {
             // 监听已连接：无需重绑，直接跳过（避免无意义操作）
             if (isListenerConnected()) {
                 LogBuffer.addDetail("NTFY", "rebind skip connected=1")
+                return
+            }
+            // 没有通知使用权：重绑不可能成功，直接跳过（由用户自己决定要不要去授权）
+            if (!hasNotificationAccess(context)) {
+                LogBuffer.addDetail("NTFY", "rebind skip reason=no_permission")
                 return
             }
             // 互斥 + 冷却：重绑进行中或 30s 内刚执行过 -> 跳过本次请求
@@ -227,11 +248,12 @@ class GatewayNotificationListener : NotificationListenerService() {
                         if (PrefUtils.isEnhancedModeEnabled(context) && RootUtils.isRootAvailable()) {
                             rebound = tryRootRebind(context)
                         } else {
+                            // 禁止自动打开系统“通知使用权”页面：后台服务自启时跳设置页属于“无故跳转”。
+                            // 静默重绑失败就记一条日志，等用户自己在设置里点“通知使用权”再处理。
                             LogBuffer.addDetail("NTFY",
-                                "rebind root skip reason=" +
+                                "rebind skip reason=" +
                                     (if (!PrefUtils.isEnhancedModeEnabled(context)) "enhanced_off" else "no_root") +
-                                    " act=open_settings")
-                            openListenerSettings(context)
+                                    " act=manual_required")
                         }
                     }
                     if (rebound || isListenerConnected()) {
@@ -239,7 +261,6 @@ class GatewayNotificationListener : NotificationListenerService() {
                     }
                 } catch (e: Exception) {
                     LogBuffer.addDetail("NTFY", "rebind err=" + e.message)
-                    openListenerSettings(context)
                 } finally {
                     synchronized(rebindLock) { rebindRunning = false }
                 }
@@ -303,19 +324,21 @@ class GatewayNotificationListener : NotificationListenerService() {
                 if (connected) {
                     LogBuffer.add("NTFY", "rebind root ok=1")
                 } else {
-                    LogBuffer.add("NTFY", "rebind root ok=0 act=open_settings")
-                    openListenerSettings(context)
+                    LogBuffer.add("NTFY", "rebind root ok=0 act=manual_required")
                 }
                 connected
             } catch (e: Exception) {
                 LogBuffer.addDetail("NTFY", "rebind root err=" + e.message)
-                openListenerSettings(context)
                 false
             }
         }
 
-        /** 打开系统"读取、回复和控制通知"（通知使用权）设置界面，引导用户手动重新开关 */
-        private fun openListenerSettings(context: Context) {
+        /**
+         * 打开系统"读取、回复和控制通知"（通知使用权）设置界面。
+         * 只允许用户主动点击时调用：后台自动重绑一律静默，避免"无故跳转"。
+         */
+        @JvmStatic
+        fun openListenerSettings(context: Context) {
             try {
                 val i = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

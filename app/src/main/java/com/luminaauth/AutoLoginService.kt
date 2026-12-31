@@ -62,7 +62,9 @@ class AutoLoginService : Service() {
         @Volatile private var instance: AutoLoginService? = null
         @Volatile private var channelCreated = false
         @Volatile private var lastStatusKey: String? = null
+        @Volatile private var lastPhase: Phase? = null
 
+        const val ACTION_REFRESH = "com.luminaauth.action.REFRESH"
         private const val ACTION_LOGIN_RESULT = "com.schoolautologin.LOGIN_RESULT"
         private const val EXTRA_SUCCESS = "success"
         private const val EXTRA_MESSAGE = "message"
@@ -70,13 +72,42 @@ class AutoLoginService : Service() {
 
         @JvmStatic
         fun restartPolling(context: Context) {
-            instance?.refreshDetectMode("settings")
+            val live = instance
+            if (live != null) {
+                live.refreshDetectMode("settings")
+                return
+            }
+            // 界面与服务不在同一进程时 instance 恒为 null，必须走 IPC 让服务自己重装配触发源
+            requestRefresh(context, "polling")
+        }
+
+        /** 给服务发一条“设置变了”的信号：同进程直接调用，跨进程用显式 Intent。 */
+        @JvmStatic
+        fun requestRefresh(context: Context, reason: String) {
+            // 服务本来没在跑：不要去把它启动起来（用户可能已经关掉了自动认证），
+            // 它下次自己启动时自然会读到最新配置。
+            if (!PrefUtils.isServiceRunning(context)) return
+            runCatching {
+                val i = Intent(context, AutoLoginService::class.java).setPackage(context.packageName)
+                i.action = ACTION_REFRESH
+                i.putExtra("reason", reason)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(i)
+                } else {
+                    context.startService(i)
+                }
+            }
         }
 
         @JvmStatic
         fun boostPriorityIfEnhanced(context: Context) {
             try {
                 if (!PrefUtils.isEnhancedModeEnabled(context)) return
+                // myPid 是调用方自己的进程：界面进程里执行只会把界面降优先级，毫无意义
+                if (instance == null) {
+                    requestRefresh(context, "boost")
+                    return
+                }
                 val pid = android.os.Process.myPid()
                 if (RootUtils.isRootAvailable()) {
                     val ok = RootUtils.boostProcessPriority()
@@ -88,11 +119,22 @@ class AutoLoginService : Service() {
             } catch (_: Throwable) {}
         }
 
+        /** 通知只在“状态跃迁”时刷新：同一状态里只是数字在变的文案（第几次、剩余多少秒）不再 notify。 */
+        enum class Phase { WAITING, IP_READY, AUTHING, FAILED, SUCCESS }
+
         @JvmStatic
-        fun updateStatus(context: Context, title: String, text: String) {
-            // 认证轮询会反复刷新同一段文案，内容没变就不要重建 Notification
+        fun updateStatus(context: Context, title: String, text: String) =
+            updateStatus(context, Phase.WAITING, title, text)
+
+        @JvmStatic
+        fun updateStatus(context: Context, phase: Phase, title: String, text: String) {
             val key = title + "|" + text
-            if (key == lastStatusKey) return
+            if (phase == lastPhase) {
+                // 状态没跃迁：只记住最新文案，不重建通知，避免带次数/秒数的文案反复打断用户
+                lastStatusKey = key
+                return
+            }
+            lastPhase = phase
             lastStatusKey = key
             try {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -418,6 +460,7 @@ class AutoLoginService : Service() {
             } catch (_: Throwable) {
             }
         }
+        PrefUtils.setServiceRunning(this, true)
         LogBuffer.add("SVC", "start")
         startForeground(NOTIFY_ID, buildNotification("校园网自动认证", "后台监听校园网 WiFi，自动完成登录"))
         registerNetworkReceiver()
@@ -447,13 +490,21 @@ class AutoLoginService : Service() {
         }
         refreshDetectMode("start")
         if (PrefUtils.isNotifyDetectEnabled(this)
-            && !GatewayNotificationListener.isListenerConnected()) {
+            && !GatewayNotificationListener.isListenerConnected()
+            && !PrefUtils.isListenerConnectedFlag(this)) {
             LogBuffer.add("NTFY", "svc=start listener=0 act=rebind")
             GatewayNotificationListener.requestRebind(this)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent != null && ACTION_REFRESH == intent.action) {
+            val reason = intent.getStringExtra("reason") ?: "refresh"
+            LogBuffer.addDetail("SVC", "refresh reason=$reason")
+            refreshDetectMode("ipc:$reason")
+            if (reason == "boost") boostPriorityIfEnhanced(this)
+            return START_STICKY
+        }
         if (intent != null && AutoLoginReceiver.ACTION_TRIGGER_CHECK == intent.action
             && isEventDriven()) {
             val notifyKey = intent.getStringExtra(GatewayNotificationListener.EXTRA_NOTIFY_KEY)
@@ -542,6 +593,8 @@ class AutoLoginService : Service() {
         handler = null
         bgThread = null
         lastStatusKey = null
+        lastPhase = null
+        PrefUtils.setServiceRunning(this, false)
         super.onDestroy()
     }
 
@@ -907,6 +960,7 @@ class AutoLoginService : Service() {
         lastSsidWarnAt = now
         updateStatus(
             this,
+            Phase.WAITING,
             "校园网自动认证",
             "已连接 WiFi，但暂时读不到网络名称；若持续出现，请把定位权限设为始终允许并开启定位"
         )
@@ -968,7 +1022,7 @@ class AutoLoginService : Service() {
         val notifyMode = PrefUtils.isNotifyDetectEnabled(this)
         val skipReady = notifyMode && timing.skipNetworkReadyOnNotify
         LogBuffer.addDetail("AUTH", "begin ssid=$ssid isp=$isp user=${maskAccount(username)} notify=$notifyMode")
-        updateStatus(this, "校园网自动认证",
+        updateStatus(this, Phase.WAITING, "校园网自动认证",
             if (notifyMode) "检测到 $ssid，正在认证..." else "检测到 $ssid，正在等待网络就绪...")
 
         val worker = Thread {
@@ -979,7 +1033,7 @@ class AutoLoginService : Service() {
                     message = "WiFi 网络尚未就绪，稍后自动重试"
                     LogBuffer.add("AUTH", "wifi_ready=timeout retry=auto")
                     LogBuffer.addDetail("AUTH", "abort reason=wifi_ready_timeout")
-                    updateStatus(this, "校园网自动认证", "网络就绪超时，稍后自动重试")
+                    updateStatus(this, Phase.FAILED, "校园网自动认证", "网络就绪超时，稍后自动重试")
                     notifyResult(false, message)
                     return@Thread
                 }
@@ -988,6 +1042,7 @@ class AutoLoginService : Service() {
                 if (!skipStableBuffer) {
                     // 原来是无脑 sleep，现在是“IP 一就绪就走”，最多等配置的时长
                     waitUntilIpReady(PrefUtils.getWaitTimeMs(this@AutoLoginService), timing.ipPollMs)
+                    updateStatus(this, Phase.IP_READY, "校园网自动认证", "网络已就绪，正在提交认证请求...")
                 }
 
                 val attempts = detect.retryCount.coerceIn(1, 10)
@@ -996,7 +1051,7 @@ class AutoLoginService : Service() {
                     if (attempt > 1) {
                         try { Thread.sleep(retryDelay) } catch (_: InterruptedException) { break }
                     }
-                    updateStatus(this, "校园网自动认证", "正在认证（第 $attempt/$attempts 次）...")
+                    updateStatus(this, Phase.AUTHING, "校园网自动认证", "正在认证（第 $attempt/$attempts 次）...")
 
                     // 认证请求必须从 WiFi 网卡出站：校园内网 Portal 走蜂窝必然超时。
                     // 插件 network.auth_over_wifi=true 且 WiFi 已连接时，这里临时绑 wlan0，
@@ -1074,11 +1129,14 @@ class AutoLoginService : Service() {
                     // 本来就是已在线时不重连，避免把现有连接打断
                     if ("已在线，无需操作" != message) promoteSelectedChannel()
                     handler?.postDelayed({
-                        try { updateStatus(this, "校园网自动认证", "后台监听校园网 WiFi，自动完成登录") } catch (_: Throwable) {}
+                        try {
+                            updateStatus(this, Phase.WAITING, "校园网自动认证", "后台监听校园网 WiFi，自动完成登录")
+                        } catch (_: Throwable) {}
                     }, 2000)
                 }
                 if ("已在线，无需操作" != message) {
                     updateStatus(this,
+                        if (success) Phase.SUCCESS else Phase.FAILED,
                         if (success) "校园网自动认证成功" else "校园网自动认证失败", message)
                 }
                 notifyResult(success, message)
@@ -1292,7 +1350,8 @@ class AutoLoginService : Service() {
     }
 
     private fun notifyResult(success: Boolean, message: String) {
-        if (MainActivity.foreground) {
+        // 服务独立进程后 MainActivity.foreground 永远是 false，必须以落盘标记为准
+        if (MainActivity.foreground || PrefUtils.isUiForeground(this)) {
             val i = Intent(ACTION_LOGIN_RESULT)
             i.setPackage(packageName)
             i.putExtra(EXTRA_SUCCESS, success)

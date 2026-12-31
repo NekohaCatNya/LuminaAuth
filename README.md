@@ -5,7 +5,7 @@
 插件引擎（YAML 解析、字段/键名校验、host 白名单、原始 `request: |` 拆分、模板展开、check/login 状态机、gzip 响应匹配）由 **C++ (`app/src/main/cpp/plugin_engine.cpp`)** 实现；Kotlin 侧 `PluginLoader` / `PluginRuntime` 只保留 JNI 映射薄层。Compose UI 与 Android 系统组件（前台服务 `AutoLoginService`）按平台约束保留 Kotlin。
 
 - 包名 `com.luminaauth` · minSdk 29 / compileSdk 37（以 `app/build.gradle.kts` 为准）
-- 当前版本 **vc289 / 1.1.8**，固定 release 证书，支持直接覆盖升级
+- 当前版本 **vc326 / 1.1.8**，固定 release 证书，支持直接覆盖升级
 - UI：Jetpack Compose + miuix-kmp + 液态玻璃（Dock 参考 HyperIsland）
 
 ## 功能
@@ -23,18 +23,18 @@
 - **液态玻璃 UI**：设置页同款玻璃顶栏、玻璃对话框、可下沉 Dock；运营商（ISP）选项栏、主题模式选项栏与底部 Dock 同源（同款模糊、折射镜头、按压弹性指示块、边缘高光与投影）
 - **插件生成失败上报**：失败弹窗提供「在 GitHub 提交 Issues」，征得同意后抓取本次校园网认证会话（密码脱敏）并让用户自选保存位置，再提示附到 Issue
 - **高级设置**：参考 HyperIsland「应用适配」布局改为 WiFi / 插件 两个可滑动切换的子页，顶栏玻璃分段标签条，子页右侧带滚动时渐显、停止后渐隐的滚动条
-- **日志页**：时间 `[HH:mm:ss.SSS]`、模块名分色、错误行标红，长按可选中复制；界面按 100 行懒加载，复制/导出为当前缓存内的完整日志
+- **日志页**：时间 `[HH:mm:ss.SSS]`、模块名分色、错误行标红，长按某一行直接复制该行（不再依赖系统选中工具栏）；列表按滚动方向动态逐条加载，复制/导出为当前缓存内的完整日志
 - **一键探测生成插件**：连着校园 WiFi 直接探测门户，自动跟随 302/JS 跳转、解析登录表单或 ePortal/DrCOM 入口，生成登录请求和在线检测；不需要抓包。点击后会要求填写一次账号密码：先用 12 位随机凭据确认失败页，再用真实账号提交一次，并用独立探测确认是否在线；密码不保存、不写日志
 - **运营商识别与手动映射**：从 SSID、门户页和账号 `@后缀` 识别电信/移动/联通/教育网等；可在生成页手动增删 ISP 映射。确认账号需要 `@运营商` 后缀时，才生成 `${isp}` 模板并显示运营商栏，避免把没有后缀的账号改坏
 - **手动登录地址**：保留登录页面/完整 GET 登录接口解析，账号密码可用 `${username}` / `${password}` 占位
 - **生成页紧凑布局**：登录请求与字段映射合并为「登录配置」，检测请求与关键字合并为「检测配置」；手动 URL 默认收起，运营商映射改为上下全宽输入；请求选择改用懒加载列表，只有可见行参与组合
-- **长时间运行稳定**：冷启动清空日志缓存；主日志最多 300 条、详细日志最多 200 条，超出覆盖最旧记录；日志页首屏只加载最近 100 行，向上滑动按 100 行追加，离开视口的行由 LazyColumn 自动回收；日志监听随页面/生命周期启停并做 300ms 合并刷新
+- **长时间运行稳定**：冷启动清空日志缓存；普通/详细日志共用同一个 1000 条环形缓冲，超出覆盖最旧记录；日志页不做分页，首屏取最近 100 行，向上滑按序号拉更早的 20 条并逐条进入列表、向下滑拉更新的日志，界面窗口最多保留 1000 条、超出丢最旧，离开视口的行由 LazyColumn 自动回收；日志监听随页面/生命周期启停并做 300ms 合并刷新，页面不可见时不做任何日志拉取
 - **HTTP 状态码检测**：一键生成默认用 `generate_204` 探测（在线 204 / 离线 302 或 200），也保留正文关键字判定，可在检测请求卡片里切换
 - **记住密码 / 主题配色 / 高刷渲染 / 崩溃日志捕获**
 
 ## 安装与首次使用
 
-1. 安装 `LuminaAuth-1.1.8-vc289-<abi>.apk`（不确定架构就装 `universal`）。
+1. 安装 `LuminaAuth-1.1.8-vc326-<abi>.apk`（不确定架构就装 `universal`）。
 2. 打开 App，授予定位（读 WiFi 名）、通知、电池优化等权限。
 3. 到「设置 → 高级设置 → 插件 → 导入插件」导入 `drcom-default.plugin.yaml`，点选为「使用中」。
 4. 在设置里填写校园网 WiFi 名称（多个用逗号分隔），然后打开「自动认证」。
@@ -172,10 +172,15 @@ ANDROID_HOME=/path/to/android-sdk \
 - 4GB 内存机器请保持 `gradle.properties` 的 `-Xmx1792m`、`android.enableR8.fullMode=false`，否则 R8 阶段会被 OOM 杀掉；
 - 签名：仓库不包含 `keystore` 或口令；构建时通过 `LUMINA_KEYSTORE_PATH`、`LUMINA_STORE_PASSWORD`、`LUMINA_KEY_PASSWORD` 注入本地签名材料，alias 为 `schoolautologin`，`v1 + v2`，v3-only 在 MIUI 会报安装失败 (33)；
 - 离线依赖：`libs-maven/`（Compose 1.13 等），联网构建可忽略。
+- 字体：全应用使用 MiSans（`res/font/misans_*.ttf` 四个字重 + `misans.xml`），由 `theme/MiSans.kt` 注入 `MiuixTheme(textStyles = ...)`，XML 主题侧由 `android:fontFamily` 兜底；ttf 为 [MiSans 官方](https://hyperos.mi.com/font) 字体的**子集**，保留 GB2312 全部汉字、ASCII/Latin-1、常用标点与数学/几何符号（约 8800 个码位），生僻字会回退系统字体。
+- miuix 图标走 `icon.symbol`（`MiuixIcons.Symbol`）而非已废弃的 `icon.extended`，统一入口为 `ui/icons/MiuixIcons.kt`。
+- 校验脚本：`tools/dex_missing_check.py <apk>` 扫描 dex 里「被引用但未定义」的类（等价于运行期 `NoClassDefFoundError`），`tools/subset_misans.py` 重新生成字体子集（需 `fonttools`）。
 
 ## 日志与排错
 
-日志页：自动滚动 / 复制 / 导出 / 清空，540dp 固定预览框内独立滚动；正文长按可拖选复制，时间用 `[]` 框起，模块名分色、错误行标红，详细日志整体减淡；普通日志与详细日志共用同一个 500 条环形缓冲，按时间先后统一排序、样式不再区分。冷启动会清空缓存；主日志与详细日志合计最多 500 条，界面首屏只组合最近 100 行，向上滑动再按 100 行追加，复制/导出的是当前缓存内的全部日志。
+日志页：自动滚动 / 复制 / 导出 / 清空，540dp 固定预览框内独立滚动；时间用 `[]` 框起，模块名分色、错误行标红，普通日志与详细日志共用同一个 1000 条环形缓冲，按时间先后统一排序、样式不再区分。冷启动会清空缓存；日志页取消分页，改为按滚动方向动态逐条加载：首屏取最近 100 行，向上滑按序号向前拉约 20 条（逐条进入列表，拉到环形缓冲最早一条即停），向下滑拉更新日志，停在底部时新日志自动追加；界面只维护已加载窗口的起止游标，最多保留 1000 条、超出丢弃最旧已加载项，页面不可见时不拉取。长按某一行直接复制该行，复制/导出按钮取的是当前缓存内的全部日志（跨进程一次取回）。
+
+日志缓冲与配置都放在 `:autologin` 进程（`AutoLoginService` / `AutoLoginReceiver` / `BootReceiver` 同进程），界面进程通过 `content://<包名>.logbridge` 的 `call("log_range", start, count)` 按游标拉取、`call("log_bounds")` 取边界；认证会话走 `content://<包名>.sessionbridge`，界面自己没抓到会话时回退读服务进程那份，避免 Issue 附件是空文件。配置读写走 `files/xprefs/*.json` 的跨进程 KV（`CrossPrefs`），不再依赖 `SharedPreferences MODE_PRIVATE`。
 
 - `PLUGIN active_fallback reason=no_plugins`：还没导入插件；
 - `PLUGIN load_fail ... err=...`：插件解析失败，会写明哪个键、第几项；
@@ -185,4 +190,6 @@ ANDROID_HOME=/path/to/android-sdk \
 
 ## License
 
-GPL-3.0-or-later
+GPL-3.0-or-later（见 `LICENSE`）
+
+首次启动引导（OOBE）部分参照 [HyperCeiler](https://github.com/ReChronoRain/HyperCeiler) 的 `library/provision` 模块（AGPL-3.0，Copyright (C) 2023-2026 HyperCeiler Contributions）重写为 Kotlin + Jetpack Compose：内嵌的 `glow.glsl` 着色器原文（`OobeGlowShader.kt`）与 `provision_icon_arrow.xml`、`provision_next_lite.xml` 两张矢量图原样沿用，页面布局尺寸、混色参数与动画曲线按原版复刻。OOBE 部分按 AGPL-3.0 分发（许可全文见 `LICENSE-AGPL-3.0`），保留 HyperCeiler 署名；与项目其余 GPL-3.0-or-later 代码依据 GPLv3 第 13 条组合分发。

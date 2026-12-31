@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -35,14 +34,20 @@ import top.yukonga.miuix.kmp.basic.TopAppBar
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.SolidColor
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRow
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.unit.Density
+import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRowDefaults
+import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.material.GlassShadows
+import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
+import com.luminaauth.ui.icons.MiuixIcons
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 
@@ -50,6 +55,8 @@ import top.yukonga.miuix.kmp.utils.overScrollVertical
 internal fun CollapsingPage(
     title: String,
     subtitle: String = "",
+    /** 非空时在标题栏左侧显示返回按钮（OOBE 等独立页面用；主界面各页不传，保持原样） */
+    onBack: (() -> Unit)? = null,
     actionIcon: ImageVector? = null,
     actionDescription: String = "",
     onAction: (() -> Unit)? = null,
@@ -61,7 +68,8 @@ internal fun CollapsingPage(
     content: LazyListScope.() -> Unit,
 ) {
     val scrollBehavior = MiuixScrollBehavior()
-    val blurEnabled = LocalBarBlurEnabled.current
+    // 页面自带一层 BarBlurHost（Activity 层不再重复包一层，避免嵌套 backdrop）
+    val blurEnabled = isRuntimeShaderSupported()
     BarBlurHost(enabled = blurEnabled) {
         Scaffold(
             topBar = {
@@ -72,6 +80,13 @@ internal fun CollapsingPage(
                         subtitle = subtitle,
                         color = Color.Transparent,
                         scrollBehavior = scrollBehavior,
+                        navigationIcon = {
+                            if (onBack != null) {
+                                IconButton(onClick = onBack) {
+                                    Icon(MiuixIcons.Back, "返回")
+                                }
+                            }
+                        },
                         actions = {
                             if (actionIcon != null && onAction != null) {
                                 IconButton(onClick = onAction) {
@@ -144,8 +159,16 @@ internal fun GlassPageTopBar(
 }
 
 /**
- * 顶栏分段标签条（与 HyperIsland「应用适配」页同款）：
- * 顶栏底部玻璃材质的分段 tab，配合 HorizontalPager 滑动切换子页面。
+ * 顶栏分段标签条（照 HyperIsland「应用适配」页的 PageTabRow 抄来并适配本工程）：
+ *
+ * 要点（不改就地调用 miuix 组件的原因）：
+ * 1. 原生 tab track 自带一层固定 action-bar 底色，直接调会在页面里多出一块死灰底；
+ *    这里用 `surfaceAlpha = 0f` + `trackColor = 透明` 把原生底关掉。
+ * 2. 玻璃底由 [glassPanel] 单独画（shape / material / stroke / shadow 全取
+ *    [GlassSegmentedTabRowDefaults]，与 HyperIsland 同款），保证与顶栏玻璃同一材质。
+ * 3. 传给组件的 backdrop 只能是「纯色 TintBackdrop」，不能用页面级 backdrop：
+ *    页面级 backdrop 在录制子树里被控件自己采样会形成采样环（卡死/黑块/闪退）。
+ * 4. 本控件只能放在顶栏这类 BarBackdropContent 之外的槽位。
  */
 @Composable
 internal fun PageTabRow(
@@ -154,16 +177,54 @@ internal fun PageTabRow(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val backdrop = uiGlassBackdrop()
     val tint = MiuixTheme.colorScheme.surface
-    val sampleBackdrop = rememberLayerBackdrop { drawRect(tint) }
-    val backdrop = uiGlassBackdrop() ?: sampleBackdrop
+    val fallbackBackdrop = remember(tint) { TintBackdrop(tint) }
+    val shape = GlassSegmentedTabRowDefaults.shape()
+    val stroke = GlassSegmentedTabRowDefaults.stroke()
+    val trackModifier = modifier.glassPanel(
+        backdrop = backdrop,
+        shape = shape,
+        material = GlassSegmentedTabRowDefaults.material(),
+        stroke = stroke.takeIf { backdrop != null },
+        shadow = GlassShadows.Float,
+        shading = false,
+        fallback = Modifier
+            .clip(shape)
+            .background(MiuixTheme.colorScheme.surfaceContainerHigh),
+    )
     GlassSegmentedTabRow(
         tabs = tabs,
         selectedIndex = selectedIndex,
         onSelect = onSelect,
-        backdrop = backdrop,
-        modifier = modifier,
+        backdrop = fallbackBackdrop,
+        surfaceAlpha = 0f,
+        shadow = null,
+        trackColor = if (backdrop != null) {
+            Color.Transparent
+        } else {
+            GlassSegmentedTabRowDefaults.restingTrackColor()
+        },
+        modifier = trackModifier,
     )
+}
+
+/**
+ * 纯色 Backdrop：只输出一层稳定底色，不录制页面内容，因此不会被采样环牵连。
+ * `isCoordinatesDependent = false`：输出与绘制位置无关，不需要任何布局坐标。
+ */
+private class TintBackdrop(private val color: Color) : Backdrop {
+
+    override val isCoordinatesDependent: Boolean = false
+
+    override fun DrawScope.drawBackdrop(
+        density: Density,
+        coordinates: LayoutCoordinates?,
+        layerBlock: (GraphicsLayerScope.() -> Unit)?,
+        downscaleFactor: Float,
+    ) {
+        drawRect(color)
+    }
 }
 
 @Composable
@@ -178,7 +239,8 @@ internal fun DetailPage(
     content: LazyListScope.() -> Unit,
 ) {
     val scrollBehavior = MiuixScrollBehavior()
-    val blurEnabled = LocalBarBlurEnabled.current
+    // 页面自带一层 BarBlurHost（Activity 层不再重复包一层，避免嵌套 backdrop）
+    val blurEnabled = isRuntimeShaderSupported()
     BarBlurHost(enabled = blurEnabled) {
         Scaffold(
             topBar = {
@@ -291,7 +353,7 @@ internal fun SettingsActionWithArrow(
         startAction = { SettingsIcon(icon) },
         endActions = {
             Icon(
-                imageVector = MiuixIcons.Basic.ArrowRight,
+                imageVector = MiuixIcons.ChevronForward,
                 contentDescription = null,
                 modifier = Modifier.size(width = 10.dp, height = 16.dp),
                 tint = MiuixTheme.colorScheme.onSurfaceVariantActions,

@@ -1,8 +1,8 @@
 package com.luminaauth
 
 import android.content.Context
-import android.content.SharedPreferences
 import com.luminaauth.plugin.PluginManager
+import com.luminaauth.store.CrossPrefs
 
 object PrefUtils {
     private const val PREF_NAME = "app_prefs"
@@ -25,14 +25,19 @@ object PrefUtils {
     private const val KEY_WIFI_DISCONNECT_TS = "wifi_disconnect_ts"
     private const val KEY_NET_CHANNEL = "net_channel"
     private const val KEY_ISP = "isp"
-
+    private const val KEY_UI_FOREGROUND = "ui_foreground"
+    private const val KEY_SERVICE_RUNNING = "service_running"
+    private const val KEY_LISTENER_CONNECTED = "listener_connected"
+    /** 应用内首次启动引导是否已经走完 */
+    private const val KEY_FIRST_RUN_DONE = "first_run_done"
     const val DEFAULT_POLL_INTERVAL_MS = 10000L
     const val DEFAULT_WAIT_TIME_MS = 5000L
     const val PALETTE_KEY_PREFIX = "palette_"
 
+    /** 跨进程存储：服务（:autologin）与界面读写的必须是同一份配置。 */
     @JvmStatic
-    fun prefs(context: Context): SharedPreferences =
-        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    fun prefs(context: Context): CrossPrefs =
+        CrossPrefs.of(context, PREF_NAME)
 
     private fun pluginDefaultSsidList(context: Context): String =
         PluginManager.defaultSsids(context).joinToString(",")
@@ -179,7 +184,7 @@ object PrefUtils {
         prefs(context).getInt(KEY_THEME_MODE, 0)
 
     @JvmStatic fun isMonetEnabled(context: Context): Boolean =
-        prefs(context).getBoolean("monet_enabled", true)
+        prefs(context).getBoolean("monet_enabled", false)
 
     @JvmStatic fun setMonetEnabled(context: Context, enabled: Boolean) =
         prefs(context).edit().putBoolean("monet_enabled", enabled).apply()
@@ -199,10 +204,43 @@ object PrefUtils {
     @JvmStatic fun resetAllPaletteColors(context: Context) {
         val sp = prefs(context)
         val editor = sp.edit()
-        for (key in sp.all.keys) {
-            if (key != null && key.startsWith(PALETTE_KEY_PREFIX)) editor.remove(key)
+        for (key in sp.all().keys) {
+            if (key.startsWith(PALETTE_KEY_PREFIX)) editor.remove(key)
         }
         editor.apply()
+    }
+
+    // 跨进程运行态标记：界面/服务分属两个进程时，静态字段彼此不可见，改用落盘标记。
+    @JvmStatic fun setUpForeground(context: Context, v: Boolean) =
+        prefs(context).edit().putBoolean(KEY_UI_FOREGROUND, v).apply()
+
+    @JvmStatic fun isUiForeground(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_UI_FOREGROUND, false)
+
+    @JvmStatic fun setServiceRunning(context: Context, v: Boolean) =
+        prefs(context).edit().putBoolean(KEY_SERVICE_RUNNING, v).apply()
+
+    @JvmStatic fun isServiceRunning(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SERVICE_RUNNING, false)
+
+    @JvmStatic fun setListenerConnected(context: Context, v: Boolean) =
+        prefs(context).edit().putBoolean(KEY_LISTENER_CONNECTED, v).apply()
+
+    @JvmStatic fun isListenerConnectedFlag(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_LISTENER_CONNECTED, false)
+
+    @JvmStatic fun isFirstRunDone(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_FIRST_RUN_DONE, false)
+
+    @JvmStatic fun setFirstRunDone(context: Context, v: Boolean) =
+        prefs(context).edit().putBoolean(KEY_FIRST_RUN_DONE, v).apply()
+
+    /** 是否还要显示首次启动引导；老版本已有配置/插件的老用户不弹 */
+    @JvmStatic fun isOobePending(context: Context): Boolean {
+        if (isFirstRunDone(context)) return false
+        val p = prefs(context)
+        if (p.contains(KEY_AUTO_AUTH) || p.contains(KEY_SSID_LIST) || p.contains(KEY_THEME_MODE)) return false
+        return PluginManager.list(context).isEmpty()
     }
 
     @JvmStatic fun saveAuthState(context: Context, statusOrdinal: Int, timestamp: Long) =

@@ -61,7 +61,7 @@ object PluginManager {
                 com.luminaauth.LogBuffer.addDetail("PLUGIN", "active_fallback reason=no_plugins")
                 emptyPlugin()
             } else {
-                val id = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val id = com.luminaauth.store.CrossPrefs.of(context, PREFS)
                     .getString(KEY_ACTIVE, null)
                 all.firstOrNull { it.id == id }
                     ?: all.first()
@@ -83,7 +83,7 @@ object PluginManager {
     )
 
     fun setActive(context: Context, id: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        com.luminaauth.store.CrossPrefs.of(context, PREFS)
             .edit().putString(KEY_ACTIVE, id).apply()
         com.luminaauth.LogBuffer.add("PLUGIN", "active id=$id")
     }
@@ -94,7 +94,7 @@ object PluginManager {
     /** Re-scan plugins; repair the active selection when it disappeared. */
     fun reload(context: Context) {
         val all = list(context)
-        val id = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val id = com.luminaauth.store.CrossPrefs.of(context, PREFS)
             .getString(KEY_ACTIVE, null)
         if (all.isNotEmpty() && all.none { it.id == id }) {
             setActive(context, all.first().id)
@@ -155,7 +155,7 @@ object PluginManager {
         target.writeText(text, Charsets.UTF_8)
         val ids = generatedIds(context).toMutableSet()
         ids.add(plugin.id)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        com.luminaauth.store.CrossPrefs.of(context, PREFS)
             .edit().putStringSet(KEY_GENERATED, ids).apply()
         com.luminaauth.LogBuffer.add("PLUGIN", "generate id=${plugin.id} file=${target.name}")
         return plugin.copy(source = PluginSource.GENERATED)
@@ -168,7 +168,7 @@ object PluginManager {
         if (plugin.source == PluginSource.GENERATED) {
             val ids = generatedIds(context).toMutableSet()
             if (ids.remove(plugin.id)) {
-                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                com.luminaauth.store.CrossPrefs.of(context, PREFS)
                     .edit().putStringSet(KEY_GENERATED, ids).apply()
             }
         }
@@ -184,13 +184,13 @@ object PluginManager {
     private fun rememberGenerated(context: Context, id: String) {
         val ids = generatedIds(context).toMutableSet()
         if (ids.add(id)) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            com.luminaauth.store.CrossPrefs.of(context, PREFS)
                 .edit().putStringSet(KEY_GENERATED, ids).apply()
         }
     }
 
     private fun generatedIds(context: Context): Set<String> =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        com.luminaauth.store.CrossPrefs.of(context, PREFS)
             .getStringSet(KEY_GENERATED, emptySet())?.toSet() ?: emptySet()
 
     // ---------------- internals ----------------

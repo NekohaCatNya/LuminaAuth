@@ -39,7 +39,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -77,16 +76,13 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Info
-import top.yukonga.miuix.kmp.icon.extended.Refresh
-import top.yukonga.miuix.kmp.icon.extended.Theme
-import top.yukonga.miuix.kmp.icon.extended.Tune
+import com.luminaauth.ui.icons.MiuixIcons
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import com.luminaauth.theme.MiSansFontFamily
 
 // ==================== 主页（登录） ====================
 
@@ -232,7 +228,7 @@ fun LogPageGlass(logVersion: Int) {
                         logText,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = MiSansFontFamily,
                         color = onSurface,
                     )
                 }
@@ -285,17 +281,6 @@ private fun GlassPermRow(
             color = if (granted) secondary else accent,
         )
     }
-}
-
-@Composable
-private fun GlassDivider() {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(1.dp)
-            .padding(start = 18.dp)
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-    )
 }
 
 // ==================== 设置 ====================
@@ -407,13 +392,11 @@ fun SettingsPageGlass(
                 GlassPermRow("定位权限", "识别校园网 WiFi 必需", locGranted) {
                     locLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                 }
-                GlassDivider()
                 GlassPermRow("通知权限", "后台认证状态提醒", notifGranted) {
                     if (Build.VERSION.SDK_INT >= 33) {
                         notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 }
-                GlassDivider()
                 GlassPermRow("电池优化", "允许后台运行不被省电杀掉", battGranted) {
                     val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
                     if (!pm.isIgnoringBatteryOptimizations(context.packageName)) {
@@ -429,7 +412,6 @@ fun SettingsPageGlass(
                         }
                     }
                 }
-                GlassDivider()
                 GlassPermRow("自启动", "开机后自动运行认证服务", bootGranted) {
                     openAutoStartSettingsCompat(context)
                 }
@@ -591,11 +573,7 @@ fun SettingsPageGlass(
                         if (mode == PrefUtils.MODE_NOTIFY) {
                             if (!notifyAccessGranted) {
                                 // 没有通知使用权：先记下选择，再跳系统授权页
-                                try {
-                                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                                } catch (e: Exception) {
-                                    LogBuffer.addDetail("NTFY", "open_settings err=" + e.message)
-                                }
+                                GatewayNotificationListener.openListenerSettings(context)
                             } else {
                                 GatewayNotificationListener.requestRebind(context)
                             }
@@ -615,6 +593,9 @@ fun SettingsPageGlass(
                 }
                 SettingsActionWithArrow("高级设置", MiuixIcons.Tune, null) {
                     context.startActivity(Intent(context, AdvancedSettingsActivity::class.java))
+                }
+                SettingsActionWithArrow("OOBE", MiuixIcons.Settings, null) {
+                    context.startActivity(Intent(context, com.luminaauth.oobe.OobeActivity::class.java))
                 }
                 SettingsActionWithArrow("关于", MiuixIcons.Info, realVersion) {
                     context.startActivity(Intent(context, AboutActivity::class.java))

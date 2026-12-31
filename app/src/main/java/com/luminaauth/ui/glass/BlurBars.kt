@@ -36,10 +36,8 @@ internal fun BarBlurHost(
 ) {
     val surfaceColor = MiuixTheme.colorScheme.surface
     val backdrop = if ((enabled || captureForEffects || liquidGlassEnabled) && isRuntimeShaderSupported()) {
-        rememberLayerBackdrop {
-            drawRect(surfaceColor)
-            drawContent()
-        }
+        // miuix 0.9.5-rc07：rememberLayerBackdrop 改为 backgroundColor + DrawScope 底层块
+        rememberLayerBackdrop(backgroundColor = surfaceColor)
     } else {
         null
     }

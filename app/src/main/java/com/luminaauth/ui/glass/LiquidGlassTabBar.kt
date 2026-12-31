@@ -111,8 +111,10 @@ internal fun LiquidGlassTabBar(
         alpha = 0.4f * GLASS_TINT_STRENGTH,
     )
     // 控件位于页面内部，不能采页面级 backdrop（会采到自己），
-    // 这里铺一层与 surface 同色的玻璃取样源，保证模糊/折射参数与 Dock 完全同款
-    val sampleBackdrop = rememberLayerBackdrop { drawRect(surfaceColor) }
+    // 这里铺一层与 surface 同色的玻璃取样源，保证模糊/折射参数与 Dock 完全同款。
+    // 注意用 onDrawUnderlay 而不是 backgroundColor：backgroundColor 会被 layerBackdrop 节点直接画到屏幕上，
+    // 整块矩形填色会在圆角胶囊四角露出灰色直角；onDrawUnderlay 只在采样层里铺底、不上屏，胶囊外不再多出底色。
+    val sampleBackdrop = rememberLayerBackdrop(onDrawUnderlay = { drawRect(surfaceColor) })
     val tabsBackdrop = rememberLayerBackdrop()
     val density = LocalDensity.current
     val isLeftToRight = LocalLayoutDirection.current == LayoutDirection.Ltr

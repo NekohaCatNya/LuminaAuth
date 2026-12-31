@@ -40,3 +40,4 @@
 # ---- 崩溃捕获需要完整堆栈 ----
 -keep class com.luminaauth.CrashLog { *; }
 -keep class com.luminaauth.LuminaApp { *; }
+

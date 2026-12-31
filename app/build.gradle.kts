@@ -4,11 +4,13 @@ plugins {
 }
 
 val compileSdkVersion = 37
+val compileSdkMinorVersion = 2 // miuix 0.9.5-rc07 的 AAR 要求 minCompileMinorSdk=2（compileSdk 37.2）
 val targetSdkVersion = 35
 
 android {
     namespace = "com.luminaauth"
     compileSdk = compileSdkVersion
+    compileSdkMinor = compileSdkMinorVersion
     ndkVersion = "25.2.9519653"
 
     defaultConfig {
@@ -16,7 +18,7 @@ android {
         minSdk = 29
         multiDexEnabled = true
         targetSdk = targetSdkVersion
-        versionCode = 289
+        versionCode = 326
         versionName = "1.1.8"
         buildConfigField("int", "COMPILE_SDK", compileSdkVersion.toString())
 
@@ -35,11 +37,11 @@ android {
     }
 
     splits {
-        // 多架构分拆：4 个 ABI 各自出包 + 一个 universal 全架构整合包
+        // 只出 3 个包：universal（all）+ arm64-v8a + x86_64
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            include("arm64-v8a", "x86_64")
             isUniversalApk = true
         }
     }
@@ -105,10 +107,11 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
 
+    implementation(files("libs/preference-1.2.1.aar"))
+    implementation(files("libs/recyclerview-1.3.2.aar"))
     implementation(files("libs/miuix-ui.aar"))
-    implementation(files("libs/miuix-icons.aar"))
+    implementation(files("libs/miuix-icons-symbol.aar"))
     implementation(files("libs/miuix-blur.aar"))
     implementation(files("libs/miuix-glass.aar"))
     implementation(files("libs/miuix-material.aar"))

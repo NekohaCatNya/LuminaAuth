@@ -1,10 +1,15 @@
 package com.luminaauth.ui
 
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.luminaauth.bridge.SessionBridge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -36,7 +42,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +67,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import com.luminaauth.theme.MiSansFontFamily
 
 /** 页面内的 Miuix 对话框状态。 */
 private sealed interface GenDialog {
@@ -83,7 +89,13 @@ private sealed interface GenDialog {
 private const val ISSUE_URL = "https://github.com/NekohaCatNya/LuminaAuth/issues/new"
 
 @Composable
-internal fun PluginGenPage(onPluginSaved: () -> Unit) {
+internal fun PluginGenPage(
+    onPluginSaved: () -> Unit,
+    /** 非空时标题栏左侧显示返回按钮（OOBE 第三页用；主界面 tab 不传） */
+    onBack: (() -> Unit)? = null,
+    /** 非空时在页面底部固定显示一组按钮（OOBE 的「跳过 / 继续」）；主界面由底部 Dock 承担，不传 */
+    bottomBar: (@Composable () -> Unit)? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scheme = MiuixTheme.colorScheme
@@ -139,11 +151,13 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
             val result = runCatching {
                 val out = context.contentResolver.openOutputStream(uri)
                     ?: error("无法打开所选位置")
-                out.use { it.write(SessionCapture.toHar().toByteArray(Charsets.UTF_8)) }
+                // 本进程抓到的优先；没有就问服务进程（自动认证失败留下的那份）
+                val har = SessionBridge.har(context) ?: error("没有可保存的会话")
+                out.use { it.write(har.toByteArray(Charsets.UTF_8)) }
             }
             if (result.isSuccess) {
                 // 已落盘就不再在内存里留一份：常驻服务进程不该长期持有 HAR 副本
-                runCatching { SessionCapture.reset("saved") }
+                runCatching { SessionBridge.reset(context) }
             }
             dialog = if (result.isSuccess) {
                 GenDialog.SessionSaved
@@ -311,7 +325,7 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                 dialog = GenDialog.Message(
                     "没有自动识别到登录页",
                     (it.message ?: it.javaClass.simpleName) +
-                        "\n\n请确认连着校园 WiFi、当前未认证；也可以展开上面「手动填写登录地址」粘贴登录页面地址。",
+                        "\n\n请确认连着校园 WiFi、当前未认证；也可以展开下面「手动填写登录地址」粘贴登录页面地址。",
                 )
             }
         }
@@ -483,7 +497,17 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
 
     CollapsingPage(
         title = "插件生成",
+        onBack = onBack,
         overlay = {
+            // OOBE 第三页：底部固定「跳过 / 继续」按钮，压在列表之上；对话框在它之后绘制，保证弹窗盖住按钮
+            if (bottomBar != null) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    bottomBar()
+                }
+            }
             val current = dialog
             val render = current ?: lastDialog
             GlassAlertDialog(
@@ -712,146 +736,6 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
         }
 
         item {
-            SectionTitle("运营商映射")
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                    Text(
-                        "自动识别到的运营商可在这里增删；账号需要 @后缀 时打开下面开关，插件会生成 ${'$'}{isp} 模板并在主页显示运营商栏。",
-                        fontSize = 12.sp,
-                        color = scheme.onSurfaceContainerVariant,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    if (ispChoices.isEmpty()) {
-                        Text(
-                            "未识别到运营商。可手动添加，例如 telecom / 中国电信。",
-                            fontSize = 11.sp,
-                            color = scheme.onSurfaceContainerVariant,
-                        )
-                    } else {
-                        ispChoices.forEachIndexed { index, item ->
-                            if (index > 0) {
-                                Spacer(Modifier.height(5.dp))
-                                SectionDivider()
-                            }
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        item.label,
-                                        fontSize = 13.sp,
-                                        color = scheme.onSurface,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        "@${item.id}",
-                                        fontSize = 10.sp,
-                                        color = scheme.onSurfaceContainerVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (item.default) {
-                                    Text(
-                                        "默认",
-                                        fontSize = 10.sp,
-                                        color = scheme.primary,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(scheme.primary.copy(alpha = 0.10f))
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
-                                } else {
-                                    SmallAction(
-                                        "设为默认",
-                                        onClick = {
-                                            ispChoices = ispChoices.mapIndexed { i, e ->
-                                                e.copy(default = i == index)
-                                            }
-                                        },
-                                    )
-                                }
-                                Spacer(Modifier.size(6.dp))
-                                SmallAction(
-                                    "删除",
-                                    destructive = true,
-                                    onClick = {
-                                        val left = ispChoices.filterIndexed { i, _ -> i != index }
-                                        ispChoices = if (left.isEmpty()) left
-                                        else if (left.none { it.default }) {
-                                            listOf(left.first().copy(default = true)) + left.drop(1)
-                                        } else left
-                                        if (ispChoices.isEmpty()) ispInUsername = false
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    SectionDivider()
-                    Spacer(Modifier.height(10.dp))
-                    Text("手动添加 / 更新", fontSize = 11.sp, color = scheme.onSurfaceContainerVariant)
-                    Spacer(Modifier.height(8.dp))
-                    Text("后缀", fontSize = 11.sp, color = scheme.onSurface)
-                    Spacer(Modifier.height(4.dp))
-                    TextField(
-                        value = ispIdDraft,
-                        onValueChange = { ispIdDraft = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = "如 telecom",
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text("显示名", fontSize = 11.sp, color = scheme.onSurface)
-                    Spacer(Modifier.height(4.dp))
-                    TextField(
-                        value = ispNameDraft,
-                        onValueChange = { ispNameDraft = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = "如 中国电信",
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    TextButton(
-                        "添加 / 更新映射",
-                        onClick = {
-                            val id = ispIdDraft.trim().removePrefix("@").lowercase()
-                                .replace(Regex("[^a-z0-9_-]"), "")
-                            if (id.isNotBlank()) {
-                                val name = ispNameDraft.trim().ifBlank { id }
-                                val list = ispChoices.toMutableList()
-                                val at = list.indexOfFirst { it.id.equals(id, true) }
-                                val entry = IspDef(
-                                    id, name,
-                                    default = if (at >= 0) list[at].default else list.isEmpty(),
-                                )
-                                if (at >= 0) list[at] = entry else list += entry
-                                if (list.none { it.default }) {
-                                    list[0] = list[0].copy(default = true)
-                                }
-                                ispChoices = list
-                                ispIdDraft = ""
-                                ispNameDraft = ""
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    SectionDivider()
-                    PreferenceSwitch(
-                        title = "账号带 @运营商 后缀",
-                        summary = "例如 user_account=,1,${'$'}{username}@${'$'}{isp}；没抓到 @后缀 时默认关闭，避免改坏账号",
-                        icon = null,
-                        checked = ispInUsername,
-                        enabled = ispChoices.isNotEmpty(),
-                        onCheckedChange = { ispInUsername = it },
-                    )
-                }
-            }
-        }
-
-        item {
             SectionTitle("手动填写登录地址")
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
@@ -865,7 +749,11 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                                 fontSize = 12.sp,
                                 color = scheme.onSurface,
                             )
-                            if (!manualExpanded) {
+                            AnimatedVisibility(
+                                visible = !manualExpanded,
+                                enter = fadeIn() + expandVertically(),
+                                exit = fadeOut() + shrinkVertically(),
+                            ) {
                                 Text(
                                     "已经自动识别时可以不用填。",
                                     fontSize = 10.sp,
@@ -879,29 +767,35 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
                             onClick = { manualExpanded = !manualExpanded },
                         )
                     }
-                    if (manualExpanded) {
-                        Spacer(Modifier.height(10.dp))
-                        SectionDivider()
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            "填登录页面地址会自动解析表单；也可以粘贴一条完整 GET 登录接口，账号密码可以保留抓包原值，也可以换成 \${username} / \${password} 占位。",
-                            fontSize = 12.sp,
-                            color = scheme.onSurfaceContainerVariant,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        TextField(
-                            value = manualUrl,
-                            onValueChange = { manualUrl = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = "登录页面或登录接口 URL",
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        TextButton(
-                            "解析这个地址",
-                            onClick = { runManualDetect() },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !busy,
-                        )
+                    AnimatedVisibility(
+                        visible = manualExpanded,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        Column {
+                            Spacer(Modifier.height(10.dp))
+                            SectionDivider()
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                "填登录页面地址会自动解析表单；也可以粘贴一条完整 GET 登录接口，账号密码可以保留抓包原值，也可以换成 \${username} / \${password} 占位。",
+                                fontSize = 12.sp,
+                                color = scheme.onSurfaceContainerVariant,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            TextField(
+                                value = manualUrl,
+                                onValueChange = { manualUrl = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = "登录页面或登录接口 URL",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(
+                                "解析这个地址",
+                                onClick = { runManualDetect() },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy,
+                            )
+                        }
                     }
                 }
             }
@@ -1071,6 +965,146 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
             }
 
             item {
+                SectionTitle("运营商映射")
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                        Text(
+                            "自动识别到的运营商可在这里增删；账号需要 @后缀 时打开下面开关，插件会生成 ${'$'}{isp} 模板并在主页显示运营商栏。",
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceContainerVariant,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        if (ispChoices.isEmpty()) {
+                            Text(
+                                "未识别到运营商。可手动添加，例如 telecom / 中国电信。",
+                                fontSize = 11.sp,
+                                color = scheme.onSurfaceContainerVariant,
+                            )
+                        } else {
+                            ispChoices.forEachIndexed { index, item ->
+                                if (index > 0) {
+                                    Spacer(Modifier.height(5.dp))
+                                    SectionDivider()
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            item.label,
+                                            fontSize = 13.sp,
+                                            color = scheme.onSurface,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            "@${item.id}",
+                                            fontSize = 10.sp,
+                                            color = scheme.onSurfaceContainerVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (item.default) {
+                                        Text(
+                                            "默认",
+                                            fontSize = 10.sp,
+                                            color = scheme.primary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(scheme.primary.copy(alpha = 0.10f))
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    } else {
+                                        SmallAction(
+                                            "设为默认",
+                                            onClick = {
+                                                ispChoices = ispChoices.mapIndexed { i, e ->
+                                                    e.copy(default = i == index)
+                                                }
+                                            },
+                                        )
+                                    }
+                                    Spacer(Modifier.size(6.dp))
+                                    SmallAction(
+                                        "删除",
+                                        destructive = true,
+                                        onClick = {
+                                            val left = ispChoices.filterIndexed { i, _ -> i != index }
+                                            ispChoices = if (left.isEmpty()) left
+                                            else if (left.none { it.default }) {
+                                                listOf(left.first().copy(default = true)) + left.drop(1)
+                                            } else left
+                                            if (ispChoices.isEmpty()) ispInUsername = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        SectionDivider()
+                        Spacer(Modifier.height(10.dp))
+                        Text("手动添加 / 更新", fontSize = 11.sp, color = scheme.onSurfaceContainerVariant)
+                        Spacer(Modifier.height(8.dp))
+                        Text("后缀", fontSize = 11.sp, color = scheme.onSurface)
+                        Spacer(Modifier.height(4.dp))
+                        TextField(
+                            value = ispIdDraft,
+                            onValueChange = { ispIdDraft = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = "如 telecom",
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text("显示名", fontSize = 11.sp, color = scheme.onSurface)
+                        Spacer(Modifier.height(4.dp))
+                        TextField(
+                            value = ispNameDraft,
+                            onValueChange = { ispNameDraft = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = "如 中国电信",
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        TextButton(
+                            "添加 / 更新映射",
+                            onClick = {
+                                val id = ispIdDraft.trim().removePrefix("@").lowercase()
+                                    .replace(Regex("[^a-z0-9_-]"), "")
+                                if (id.isNotBlank()) {
+                                    val name = ispNameDraft.trim().ifBlank { id }
+                                    val list = ispChoices.toMutableList()
+                                    val at = list.indexOfFirst { it.id.equals(id, true) }
+                                    val entry = IspDef(
+                                        id, name,
+                                        default = if (at >= 0) list[at].default else list.isEmpty(),
+                                    )
+                                    if (at >= 0) list[at] = entry else list += entry
+                                    if (list.none { it.default }) {
+                                        list[0] = list[0].copy(default = true)
+                                    }
+                                    ispChoices = list
+                                    ispIdDraft = ""
+                                    ispNameDraft = ""
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        SectionDivider()
+                        PreferenceSwitch(
+                            title = "账号带 @运营商 后缀",
+                            summary = "例如 user_account=,1,${'$'}{username}@${'$'}{isp}；没抓到 @后缀 时默认关闭，避免改坏账号",
+                            icon = null,
+                            checked = ispInUsername,
+                            enabled = ispChoices.isNotEmpty(),
+                            onCheckedChange = { ispInUsername = it },
+                        )
+                    }
+                }
+            }
+
+            item {
                 SectionTitle("YAML 预览")
                 YamlPreviewCard()
             }
@@ -1087,7 +1121,8 @@ internal fun PluginGenPage(onPluginSaved: () -> Unit) {
             }
         }
 
-        item { Spacer(Modifier.height(120.dp)) }
+        // 有底部固定按钮栏时多留一段，保证「生成并保存插件」能完整滚到按钮上方
+        item { Spacer(Modifier.height(if (bottomBar != null) 190.dp else 120.dp)) }
     }
 }
 
@@ -1331,7 +1366,7 @@ private fun YamlPreviewCard() {
                             preview,
                             fontSize = 10.sp,
                             lineHeight = 14.sp,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = MiSansFontFamily,
                             color = scheme.onSurface,
                         )
                     }

@@ -40,7 +40,7 @@ class AboutActivity : ComponentActivity() {
                             InfoItem("编译 API", "API $compileSdk"),
                             InfoItem("技术栈", "Compose + Miuix"),
                             InfoItem("提权方式", "Root / Shizuku"),
-                            InfoItem("开源协议", "GPL-3.0-or-later"),
+                            InfoItem("开源协议", "GPL-3.0-or-later · OOBE AGPL-3.0"),
                         ),
                         openSourceItems = listOf(
                             OpenSourceItem(
@@ -49,26 +49,6 @@ class AboutActivity : ComponentActivity() {
                                 "https://github.com/compose-miuix-ui/miuix",
                                 R.drawable.ic_miuix
                             ),
-                            OpenSourceItem(
-                                "Shizuku",
-                                "免 Root 提权，让后台服务跑在系统权限下",
-                                "https://github.com/RikkaApps/Shizuku",
-                                R.drawable.ic_shizuku
-                            )
-                        ),
-                        uiReferenceItems = listOf(
-                            OpenSourceItem(
-                                "SukiSU Nova",
-                                "液态玻璃分段栏、导航栏与设置项界面参考",
-                                "https://sukisu.org/",
-                                R.drawable.ic_palette
-                            ),
-                            OpenSourceItem(
-                                "HyperIsland",
-                                "Miuix 玻璃材质、顶栏模糊与页面动效参考",
-                                "https://github.com/1812z/HyperIsland",
-                                R.drawable.ic_palette
-                            )
                         )
                     )
                     val actions = AboutScreenActions(

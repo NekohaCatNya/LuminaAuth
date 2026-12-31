@@ -16,10 +16,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun rememberBlurBackdrop(enableBlur: Boolean): LayerBackdrop? {
     if (!enableBlur || !isRenderEffectSupported()) return null
     val surfaceColor = MiuixTheme.colorScheme.surface
-    return rememberLayerBackdrop {
-        drawRect(surfaceColor)
-        drawContent()
-    }
+    // miuix 0.9.5-rc07：rememberLayerBackdrop 的第 3 个参数从 ContentDrawScope 块
+    // 改成了 DrawScope 的“底层绘制”块，底色单独用 backgroundColor 传入。
+    return rememberLayerBackdrop(backgroundColor = surfaceColor)
 }
 
 @Composable

@@ -9,7 +9,6 @@ data class AboutUiState(
     val versionName: String,
     val infoItems: List<InfoItem>,
     val openSourceItems: List<OpenSourceItem>,
-    val uiReferenceItems: List<OpenSourceItem> = emptyList(),
 )
 
 @Immutable
