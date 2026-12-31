@@ -1,6 +1,7 @@
 package com.luminaauth.fallback
 
 import android.content.Context
+import com.luminaauth.NativeBridge
 import com.luminaauth.store.CrossPrefs
 import org.json.JSONObject
 
@@ -17,30 +18,20 @@ object LastSuccessStore {
     fun get(context: Context, pluginId: String, hash: String, ssid: String): String? {
         val prefs = CrossPrefs.of(context, PREF)
         val raw = prefs.getString(KEY, null) ?: return null
-        val rec = runCatching {
-            val o = JSONObject(raw)
-            Record(
-                o.optString("pluginId"),
-                o.optString("hash"),
-                o.optString("ssid"),
-                o.optString("method"),
-            )
+        // JSON 解析与字段校验在 C++ 侧完成，Kotlin 只读写 SharedPreferences。
+        val res = runCatching {
+            JSONObject(NativeBridge.nativeFallbackLastSuccessCheck(raw, pluginId, hash, ssid))
         }.getOrNull()
-        if (rec == null || rec.pluginId != pluginId || rec.hash != hash || rec.ssid != ssid) {
+        if (res == null || !res.optBoolean("valid", false)) {
             prefs.edit().remove(KEY).apply()
             return null
         }
-        return rec.method.takeIf { it.isNotEmpty() }
+        return res.optString("method", "").takeIf { it.isNotEmpty() }
     }
 
     fun save(context: Context, pluginId: String, hash: String, ssid: String, method: String) {
-        val o = JSONObject().apply {
-            put("pluginId", pluginId)
-            put("hash", hash)
-            put("ssid", ssid)
-            put("method", method)
-        }
-        CrossPrefs.of(context, PREF).edit().putString(KEY, o.toString()).apply()
+        val json = NativeBridge.nativeFallbackLastSuccessBuild(pluginId, hash, ssid, method)
+        CrossPrefs.of(context, PREF).edit().putString(KEY, json).apply()
     }
 
     fun clear(context: Context) {

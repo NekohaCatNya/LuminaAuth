@@ -11,6 +11,7 @@
 #include "native_http.h"
 #include "plugin_engine.h"
 #include "har_generator.h"
+#include "fallback_engine.h"
 
 #define TAG "LuminaNative"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, TAG, __VA_ARGS__)
@@ -334,6 +335,235 @@ Java_com_luminaauth_NativeBridge_nativeResolveHost(JNIEnv* env, jclass cls, jstr
     if (h.empty()) return env->NewStringUTF("");
     std::string ip = lumina::resolveHost(h);
     return env->NewStringUTF(ip.c_str());
+}
+
+// WebView 兜底核心：Runner 状态机 / Pending 状态 / 认证编排纯逻辑均在 C++。
+JNIEXPORT jlong JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackRunnerCreate(JNIEnv* env, jclass cls, jstring requestJson) {
+    (void)cls;
+    if (env == nullptr) return 0;
+    return (jlong)lumina::fallbackRunnerCreate(jniString(env, requestJson));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackRunnerEvent(JNIEnv* env, jclass cls, jlong handle, jstring eventJson) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackRunnerEvent((long long)handle, jniString(env, eventJson, "{}"));
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackRunnerDestroy(JNIEnv* env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    return lumina::fallbackRunnerDestroy((long long)handle) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackTimeouts(JNIEnv* env, jclass cls, jstring requestJson, jboolean headless) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackTimeoutsJson(jniString(env, requestJson), headless == JNI_TRUE);
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingBegin(JNIEnv* env, jclass cls, jstring requestJson, jstring requestId) {
+    (void)cls;
+    if (env == nullptr) return JNI_FALSE;
+    return lumina::fallbackPendingBegin(jniString(env, requestJson), jniString(env, requestId)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingGetRequest(JNIEnv* env, jclass cls, jstring requestId) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackPendingGetRequest(jniString(env, requestId));
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingClear(JNIEnv* env, jclass cls, jstring requestId) {
+    (void)cls;
+    if (env == nullptr) return;
+    lumina::fallbackPendingClear(jniString(env, requestId));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingMarkState(JNIEnv* env, jclass cls, jstring requestId, jstring state) {
+    (void)cls;
+    if (env == nullptr) return JNI_FALSE;
+    return lumina::fallbackPendingMarkState(jniString(env, requestId), jniString(env, state)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingMarkRunning(JNIEnv* env, jclass cls, jstring requestId) {
+    (void)cls;
+    if (env == nullptr) return JNI_FALSE;
+    return lumina::fallbackPendingMarkRunning(jniString(env, requestId)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingCancel(JNIEnv* env, jclass cls, jstring requestId, jstring reason) {
+    (void)cls;
+    if (env == nullptr) return JNI_FALSE;
+    return lumina::fallbackPendingCancel(jniString(env, requestId), jniString(env, reason)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingReport(JNIEnv* env, jclass cls,
+        jstring requestId, jstring stage, jstring code, jstring detail, jboolean selectorHit) {
+    (void)cls;
+    if (env == nullptr) return JNI_FALSE;
+    return lumina::fallbackPendingReport(jniString(env, requestId),
+                                         jniString(env, stage),
+                                         jniString(env, code),
+                                         jniString(env, detail),
+                                         selectorHit == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingStateJson(JNIEnv* env, jclass cls, jstring requestId) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackPendingStateJson(jniString(env, requestId));
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingCurrentId(JNIEnv* env, jclass cls) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackPendingCurrentId();
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingSelectorHit(JNIEnv* env, jclass cls, jstring requestId) {
+    (void)cls;
+    if (env == nullptr) return JNI_FALSE;
+    return lumina::fallbackPendingSelectorHit(jniString(env, requestId)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingIsCancelled(JNIEnv* env, jclass cls, jstring requestId) {
+    (void)cls;
+    if (env == nullptr) return JNI_TRUE;
+    return lumina::fallbackPendingIsCancelled(jniString(env, requestId)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingAwait(JNIEnv* env, jclass cls,
+        jstring requestId, jstring stage, jlong timeoutMs) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackPendingAwait(jniString(env, requestId),
+                                                   jniString(env, stage),
+                                                   (long long)timeoutMs);
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackPendingAwaitActivity(JNIEnv* env, jclass cls,
+        jstring requestId, jlong waitUserMs, jlong runningMs) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackPendingAwaitActivity(jniString(env, requestId),
+                                                           (long long)waitUserMs,
+                                                           (long long)runningMs);
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackEffectiveOrder(JNIEnv* env, jclass cls,
+        jstring orderJson, jstring remembered) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackEffectiveOrderJson(jniString(env, orderJson, "[]"),
+                                                         jniString(env, remembered));
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackMergeConfig(JNIEnv* env, jclass cls,
+        jstring configJson, jstring hostsJson, jstring loginUrl) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackMergeWebviewConfigJson(jniString(env, configJson, "{}"),
+                                                             jniString(env, hostsJson, "[]"),
+                                                             jniString(env, loginUrl));
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackCodeMessage(JNIEnv* env, jclass cls, jstring code) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackCodeMessage(jniString(env, code));
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackClassifyFailText(JNIEnv* env, jclass cls, jstring text) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackClassifyFailText(jniString(env, text));
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackMapHttpFailure(JNIEnv* env, jclass cls, jstring reason) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackMapHttpFailure(jniString(env, reason));
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackLastSuccessCheck(JNIEnv* env, jclass cls,
+        jstring recordJson, jstring pluginId, jstring hash, jstring ssid) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackLastSuccessCheck(jniString(env, recordJson),
+                                                       jniString(env, pluginId),
+                                                       jniString(env, hash),
+                                                       jniString(env, ssid));
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackLastSuccessBuild(JNIEnv* env, jclass cls,
+        jstring pluginId, jstring hash, jstring ssid, jstring method) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackLastSuccessBuild(jniString(env, pluginId),
+                                                       jniString(env, hash),
+                                                       jniString(env, ssid),
+                                                       jniString(env, method));
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackCoordinatorCreate(JNIEnv* env, jclass cls, jstring inputJson) {
+    (void)cls;
+    if (env == nullptr) return 0;
+    return (jlong)lumina::fallbackCoordinatorCreate(jniString(env, inputJson, "{}"));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackCoordinatorEvent(JNIEnv* env, jclass cls,
+        jlong handle, jstring eventJson) {
+    (void)cls;
+    if (env == nullptr) return nullptr;
+    std::string out = lumina::fallbackCoordinatorEvent((long long)handle,
+                                                       jniString(env, eventJson, "{}"));
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_luminaauth_NativeBridge_nativeFallbackCoordinatorDestroy(JNIEnv* env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    return lumina::fallbackCoordinatorDestroy((long long)handle) ? JNI_TRUE : JNI_FALSE;
 }
 
 }

@@ -64,17 +64,7 @@ object FallbackProtocol {
         const val ACCOUNT_LOCKED = "ACCOUNT_LOCKED"
         const val USER_CANCEL = "USER_CANCEL"
 
-        val SOFT = setOf(
-            TIMEOUT_LOAD, TIMEOUT_DOM, TIMEOUT_TOTAL, JS_BLOCKED, PAGE_ERROR, RENDER_GONE,
-            NO_FORM, INJECT_FAILED, TIMEOUT_VERIFY,
-            HTTP_TIMEOUT, HTTP_NETWORK_ERROR, HTTP_UNEXPECTED_STATUS,
-        )
-        val HARD = setOf(
-            PASSWORD_WRONG, CAPTCHA, HOST_NOT_ALLOWED, NO_WEBVIEW, SSL_ERROR,
-            ACCOUNT_LOCKED, USER_CANCEL,
-        )
-        fun isSoft(code: String): Boolean = code in SOFT
-        fun isHard(code: String): Boolean = code in HARD
+        // 结果码的 FAIL_SOFT / FAIL_HARD 归类与码文案已全部由 C++ fallbackEngine 负责。
     }
 }
 

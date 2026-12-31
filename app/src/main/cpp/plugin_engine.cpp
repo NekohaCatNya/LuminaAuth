@@ -1810,6 +1810,7 @@ std::string pluginAuthConfigJson(const std::string& pluginId) {
     const Plugin& p = it->second;
     return std::string("{\"ok\":true,\"pluginId\":") + jsonStr(p.id) +
            ",\"hash\":" + jsonStr(p.hash) +
+           ",\"hosts\":" + jsonStrList(p.hosts) +
            ",\"auth\":" + authJson(p.auth) +
            ",\"fallback\":" + fallbackJson(p.fallback) + "}";
 }

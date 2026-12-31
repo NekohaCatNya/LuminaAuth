@@ -88,6 +88,7 @@ add_library(lumina-native SHARED
     plugin_engine.cpp
     har_generator.cpp
     log_ring_buffer.cpp
+    fallback_engine.cpp
     fast_json.cpp
 )
 

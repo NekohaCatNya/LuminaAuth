@@ -54,4 +54,43 @@ object NativeBridge {
     @JvmStatic external fun nativeHarAnalyze(raw: String, rawOnly: Boolean): String
     @JvmStatic external fun nativeHarCheckFromPlugin(checkJson: String, globalHeadersJson: String): String
     @JvmStatic external fun nativeHarBuildYaml(specJson: String): String
+
+    // WebView 兜底核心（C++）：Runner 状态机 / 页面 JS 与规则判定 / Pending 状态 / 编排纯逻辑。
+    @JvmStatic external fun nativeFallbackRunnerCreate(requestJson: String): Long
+    @JvmStatic external fun nativeFallbackRunnerEvent(handle: Long, eventJson: String): String
+    @JvmStatic external fun nativeFallbackRunnerDestroy(handle: Long): Boolean
+    @JvmStatic external fun nativeFallbackTimeouts(requestJson: String, headless: Boolean): String
+
+    @JvmStatic external fun nativeFallbackPendingBegin(requestJson: String, requestId: String): Boolean
+    @JvmStatic external fun nativeFallbackPendingGetRequest(requestId: String): String
+    @JvmStatic external fun nativeFallbackPendingClear(requestId: String)
+    @JvmStatic external fun nativeFallbackPendingMarkState(requestId: String, state: String): Boolean
+    @JvmStatic external fun nativeFallbackPendingMarkRunning(requestId: String): Boolean
+    @JvmStatic external fun nativeFallbackPendingCancel(requestId: String, reason: String): Boolean
+    @JvmStatic external fun nativeFallbackPendingReport(
+        requestId: String, stage: String, code: String, detail: String, selectorHit: Boolean
+    ): Boolean
+    @JvmStatic external fun nativeFallbackPendingStateJson(requestId: String): String
+    @JvmStatic external fun nativeFallbackPendingCurrentId(): String
+    @JvmStatic external fun nativeFallbackPendingSelectorHit(requestId: String): Boolean
+    @JvmStatic external fun nativeFallbackPendingIsCancelled(requestId: String): Boolean
+    @JvmStatic external fun nativeFallbackPendingAwait(requestId: String, stage: String, timeoutMs: Long): String
+    @JvmStatic external fun nativeFallbackPendingAwaitActivity(requestId: String, waitUserMs: Long, runningMs: Long): String
+
+    @JvmStatic external fun nativeFallbackEffectiveOrder(orderJson: String, remembered: String): String
+    @JvmStatic external fun nativeFallbackMergeConfig(configJson: String, hostsJson: String, loginUrl: String): String
+    @JvmStatic external fun nativeFallbackCodeMessage(code: String): String
+    @JvmStatic external fun nativeFallbackClassifyFailText(text: String): String
+    @JvmStatic external fun nativeFallbackMapHttpFailure(reason: String): String
+    @JvmStatic external fun nativeFallbackLastSuccessCheck(
+        recordJson: String, pluginId: String, hash: String, ssid: String
+    ): String
+    @JvmStatic external fun nativeFallbackLastSuccessBuild(
+        pluginId: String, hash: String, ssid: String, method: String
+    ): String
+
+    // Coordinator：认证编排状态机（HTTP/验证/headless/activity 决策全部在 C++）
+    @JvmStatic external fun nativeFallbackCoordinatorCreate(inputJson: String): Long
+    @JvmStatic external fun nativeFallbackCoordinatorEvent(handle: Long, eventJson: String): String
+    @JvmStatic external fun nativeFallbackCoordinatorDestroy(handle: Long): Boolean
 }

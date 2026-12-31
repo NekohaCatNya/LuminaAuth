@@ -25,22 +25,20 @@ class FallbackProvider : ContentProvider() {
         val rid = extras?.getString("requestId") ?: arg.orEmpty()
         when (method) {
             FallbackProtocol.METHOD_GET_REQUEST -> {
-                val p = PendingFallbackStore.get(rid)
-                if (p == null) {
+                val json = PendingFallbackStore.getRequestJson(rid)
+                if (json == null) {
                     out.putBoolean("ok", false)
                 } else {
                     out.putBoolean("ok", true)
-                    out.putString("json", p.request.toJson())
+                    out.putString("json", json)
                 }
             }
             FallbackProtocol.METHOD_GET_STATE -> {
-                val p = PendingFallbackStore.get(rid)
-                out.putString("state", p?.state ?: "NONE")
-                out.putBoolean("cancelled", p?.cancelled ?: true)
+                out.putString("state", PendingFallbackStore.stateOf(rid))
+                out.putBoolean("cancelled", PendingFallbackStore.isCancelled(rid))
             }
             FallbackProtocol.METHOD_IS_CANCELLED -> {
-                val p = PendingFallbackStore.get(rid)
-                out.putBoolean("cancelled", p?.cancelled ?: true)
+                out.putBoolean("cancelled", PendingFallbackStore.isCancelled(rid))
             }
             FallbackProtocol.METHOD_MARK_RUNNING -> {
                 out.putBoolean("ok", PendingFallbackStore.markRunning(rid))

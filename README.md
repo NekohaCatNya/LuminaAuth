@@ -2,10 +2,10 @@
 
 校园网自动登录 Android 应用。连上目标校园网 WiFi 后自动完成 Portal 认证（DrCOM / 锐捷 / 深澜 / H3C 等），不用每次手动开浏览器输账号密码。认证差异全部由 **外置 YAML 插件** 描述，插件是纯数据，不含可执行代码。
 
-插件引擎（YAML 解析、字段/键名校验、host 白名单、原始 `request: |` 拆分、模板展开、check/login 状态机、gzip 响应匹配）由 **C++ (`app/src/main/cpp/plugin_engine.cpp`)** 实现；其中插件 YAML 里的正则匹配/校验由同仓库里的 **Rust `regex` 桥接模块**（`app/src/main/rust/lumina-regex/`，线性时间、无回溯型 ReDoS）完成。Kotlin 侧 `PluginLoader` / `PluginRuntime` 只保留 JNI 映射薄层。Compose UI 与 Android 系统组件（前台服务 `AutoLoginService`）按平台约束保留 Kotlin。
+插件引擎（YAML 解析、字段/键名校验、host 白名单、原始 `request: |` 拆分、模板展开、check/login 状态机、gzip 响应匹配）由 **C++ (`app/src/main/cpp/plugin_engine.cpp`)** 实现；其中插件 YAML 里的正则匹配/校验由同仓库里的 **Rust `regex` 桥接模块**（`app/src/main/rust/lumina-regex/`，线性时间、无回溯型 ReDoS）完成。Kotlin 侧 `PluginLoader` / `PluginRuntime` 只保留 JNI 映射薄层。Compose UI 与 Android 系统组件（前台服务 `AutoLoginService`）按平台约束保留 Kotlin。WebView 兜底执行器、Pending 状态、认证编排状态机与结果归类位于 **C++ (`app/src/main/cpp/fallback_engine.cpp`)**，Kotlin 侧 `fallback/` 只保留 Android WebView、Activity、Service、通知、Provider 与 SharedPreferences 平台壳。
 
 - 包名 `com.luminaauth` · minSdk 29 / targetSdk 34 / compileSdk 37（miuix 0.9.5-rc07 的 AAR 要求 minCompileMinorSdk=2，compileSdk 以 `app/build.gradle.kts` 为准）
-- 当前版本 **vc335 / 1.1.9**，固定 release 证书，支持直接覆盖升级
+- 当前版本 **vc336 / 1.1.9**，固定 release 证书，支持直接覆盖升级
 - UI：Jetpack Compose + miuix-kmp + 液态玻璃（Dock 参考 HyperIsland）
 
 ## 功能
@@ -37,7 +37,7 @@
 
 ## 安装与首次使用
 
-1. 安装 `LuminaAuth-1.1.9-vc335-<abi>.apk`（不确定架构就装 `universal`）。
+1. 安装 `LuminaAuth-1.1.9-vc336-<abi>.apk`（不确定架构就装 `universal`）。
 2. 打开 App，授予定位（读 WiFi 名）、通知、电池优化等权限。
 3. 到「设置 → 高级设置 → 插件 → 导入插件」导入 `drcom-default.plugin.yaml`，点选为「使用中」。
 4. 在设置里填写校园网 WiFi 名称（多个用逗号分隔），然后打开「自动认证」。
