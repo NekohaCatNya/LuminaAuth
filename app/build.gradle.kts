@@ -5,7 +5,7 @@ plugins {
 
 val compileSdkVersion = 37
 val compileSdkMinorVersion = 2 // miuix 0.9.5-rc07 的 AAR 要求 minCompileMinorSdk=2（compileSdk 37.2）
-val targetSdkVersion = 35
+val targetSdkVersion = 34
 
 android {
     namespace = "com.luminaauth"
@@ -18,8 +18,8 @@ android {
         minSdk = 29
         multiDexEnabled = true
         targetSdk = targetSdkVersion
-        versionCode = 327
-        versionName = "1.1.8"
+        versionCode = 333
+        versionName = "1.1.9"
         buildConfigField("int", "COMPILE_SDK", compileSdkVersion.toString())
 
         externalNativeBuild {
@@ -122,8 +122,6 @@ dependencies {
     implementation(files("libs/material-color-utilities.aar"))
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
-    // 开源多线程下载引擎（分片并发 + 断点续传）
-    implementation("com.liulishuo.filedownloader:library:1.7.7")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

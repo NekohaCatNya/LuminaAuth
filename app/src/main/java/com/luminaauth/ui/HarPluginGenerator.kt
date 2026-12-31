@@ -357,6 +357,40 @@ internal object HarPluginGenerator {
         val offlineKeyword: String,
         /** 一键生成/手动映射得到的运营商列表；为空时保持旧插件行为。 */
         val isps: List<IspDef> = emptyList(),
+        /** 认证方式优先级（auth.order）；为空时不写 auth 段（旧插件默认 [http]）。 */
+        val authOrder: List<String>? = null,
+        /** 启发式判定需手动完成验证（验证码/滑块）时写入 auth.manual_required。 */
+        val manualRequired: Boolean = false,
+        /** 含 webview_* 方式时必须生成的 fallback.webview 配置。 */
+        val webview: WebviewGenSpec? = null,
+    )
+
+    /** 生成器写出的 fallback.webview 配置（只含静态启发式能确定的部分）。 */
+    data class WebviewGenSpec(
+        /** 登录表单所在页面地址（不是提交接口地址）；JS 动态渲染/XHR 登录页必须靠它加载页面。 */
+        val loginPageUrl: String = "",
+        val allowedHosts: List<String> = emptyList(),
+        val usernameSelector: String =
+            "input[autocomplete='username'], input[name*='user'], input[name*='account'], input[name*='uname'], " +
+                "input[type='email'], input[type='tel'], input[type='text'], input:not([type]), " +
+                "input[placeholder*='账号'], input[placeholder*='用户'], input[placeholder*='学号'], input[placeholder*='手机']",
+        val passwordSelector: String = "input[type='password'], input[autocomplete='current-password'], input[name*='pass'], input[name*='pwd']",
+        val submitSelector: String = "button[type='submit'], input[type='submit']",
+        val waitForSelector: String = "",
+        val iframeSelector: String = "",
+        val failTexts: List<String> = listOf("密码错误", "账号或密码错误", "验证码错误", "账号已被锁定"),
+        val captchaSelector: String = ".captcha, .slider-verify, .geetest_panel, .geetest_holder, .nc_wrapper, .nc-container",
+        val timeoutMs: Int = 30000,
+        val retry: Int = 1,
+    )
+
+    /** 生成器启发式结果：给 UI 显示并决定默认写出的 auth.order。 */
+    data class AuthHint(
+        val order: List<String>? = null,
+        val manualRequired: Boolean = false,
+        val unsupported: Boolean = false,
+        val note: String = "",
+        val webview: WebviewGenSpec? = null,
     )
 
     /** 账号模板是否要追加 @运营商 后缀；只在用户明确开启或抓到账号本身带后缀时使用。 */
@@ -405,7 +439,67 @@ internal object HarPluginGenerator {
         val result = runCatching { JSONObject(text) }.getOrNull()
             ?: throw HarException("C++ 生成器返回了无效结果")
         if (result.has("error")) throw HarException(result.optString("error"))
-        return injectIsps(result.optString("yaml"), spec.isps)
+        return injectIsps(injectAuth(result.optString("yaml"), spec), spec.isps)
+    }
+
+    /**
+     * 在 check: 之前插入 auth / fallback 段。
+     * - 只写 auth.order 非空的情况；旧插件默认 [http] 的语义由 C++ 引擎兜底。
+     * - order 含 webview_* 时同步写出 fallback.webview.enabled: true + 选择器与 fail 规则。
+     * - 不写空 success 规则：让 runner 注入提交后稍等交给服务侧 check 复核，避免永远匹配不到超时。
+     */
+    private fun injectAuth(yaml: String, spec: BuildSpec): String {
+        val order = spec.authOrder?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct().orEmpty()
+        if (order.isEmpty()) return yaml
+        val marker = "\ncheck:\n"
+        val at = yaml.indexOf(marker)
+        if (at < 0) return yaml
+        val hasWebview = order.any { it == "webview_headless" || it == "webview_activity" }
+        // 多方式尝试链：任意一环提交后服务侧校验不通过，都继续尝试后面的方式（例如 HTTP → WebView）。
+        val continueOnVerifyFailed = order.size > 1
+        // 多方式固定尝试链不记住上次成功方式，避免下次被提到前面破坏生成时的尝试顺序。
+        val rememberLastSuccess = order.size <= 1
+        val block = buildString {
+            append("auth:\n")
+            append("  order: [").append(order.joinToString(", ")).append("]\n")
+            append("  continue_on_verify_failed: ").append(if (continueOnVerifyFailed) "true" else "false").append('\n')
+            append("  remember_last_success: ").append(if (rememberLastSuccess) "true" else "false").append('\n')
+            if (spec.manualRequired) append("  manual_required: true\n")
+            append("  timeouts_ms:\n")
+            append("    http: 10000\n")
+            append("    webview_headless: 15000\n")
+            append("    webview_activity: 30000\n")
+            if (hasWebview) {
+                val w = spec.webview ?: WebviewGenSpec()
+                append("fallback:\n")
+                append("  webview:\n")
+                append("    enabled: true\n")
+                if (w.loginPageUrl.isNotBlank()) {
+                    append("    login_page_url: ").append(yamlQuote(w.loginPageUrl)).append('\n')
+                }
+                append("    allowed_hosts: [")
+                append(w.allowedHosts.distinct().joinToString(", ") { yamlQuote(it) })
+                append("]\n")
+                append("    username_selector: ").append(yamlQuote(w.usernameSelector)).append('\n')
+                append("    password_selector: ").append(yamlQuote(w.passwordSelector)).append('\n')
+                append("    submit_selector: ").append(yamlQuote(w.submitSelector)).append('\n')
+                if (w.waitForSelector.isNotBlank()) {
+                    append("    wait_for_selector: ").append(yamlQuote(w.waitForSelector)).append('\n')
+                }
+                if (w.iframeSelector.isNotBlank()) {
+                    append("    iframe_selector: ").append(yamlQuote(w.iframeSelector)).append('\n')
+                }
+                append("    extra_fields: []\n")
+                append("    fail:\n")
+                append("      text_contains: [")
+                append(w.failTexts.joinToString(", ") { yamlQuote(it) })
+                append("]\n")
+                append("      selector_exists: ").append(yamlQuote(w.captchaSelector)).append('\n')
+                append("    timeout_ms: ").append(w.timeoutMs.coerceIn(3000, 300000)).append('\n')
+                append("    retry: ").append(w.retry.coerceIn(0, 5)).append('\n')
+            }
+        }
+        return yaml.substring(0, at + 1) + block + yaml.substring(at + 1)
     }
 
     private fun injectIsps(yaml: String, isps: List<IspDef>): String {

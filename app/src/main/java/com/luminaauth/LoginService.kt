@@ -17,12 +17,19 @@ object LoginService {
     @JvmStatic
     fun getLocalIPv4(context: Context): String? {
         try {
-            val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            wifi?.let {
-                val ip = it.connectionInfo.ipAddress
-                if (ip != 0) {
-                    return (ip and 0xFF).toString() + "." + ((ip shr 8) and 0xFF) + "." +
-                            ((ip shr 16) and 0xFF) + "." + ((ip shr 24) and 0xFF)
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            if (cm != null) {
+                @Suppress("DEPRECATION")
+                for (network in cm.allNetworks) {
+                    val caps = cm.getNetworkCapabilities(network) ?: continue
+                    if (!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) continue
+                    val lp = cm.getLinkProperties(network) ?: continue
+                    for (la in lp.linkAddresses) {
+                        val addr = la.address
+                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                            return addr.hostAddress
+                        }
+                    }
                 }
             }
         } catch (_: Exception) {}

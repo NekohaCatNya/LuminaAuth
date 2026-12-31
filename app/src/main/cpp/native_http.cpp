@@ -9,9 +9,11 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <chrono>
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
+#include <mutex>
 #include <sstream>
 #include <zlib.h>
 
@@ -23,16 +25,25 @@ static const char* kUserAgent =
     "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/153.0.0.0 Mobile Safari/537.36";
 
+static std::mutex g_bindIfaceMutex;
 static std::string g_bindIface;
 
 void setBindInterface(const std::string& iface) {
+    std::lock_guard<std::mutex> lock(g_bindIfaceMutex);
     g_bindIface = iface;
 }
 
 static int bindSocketToIface(int sock) {
-    if (g_bindIface.empty()) return 0;
+    // 先在本线程复制一份快照再使用，避免另一线程重新赋值 std::string 时
+    // c_str() 指向的旧缓冲区被释放，导致 setsockopt 读到悬空内存。
+    std::string iface;
+    {
+        std::lock_guard<std::mutex> lock(g_bindIfaceMutex);
+        iface = g_bindIface;
+    }
+    if (iface.empty()) return 0;
     return setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE,
-                      g_bindIface.c_str(), g_bindIface.size());
+                      iface.c_str(), iface.size());
 }
 
 struct UrlParts {
@@ -145,24 +156,120 @@ static bool sendAll(int sock, const std::string& data) {
     return true;
 }
 
-// 读满整个响应（Connection: close）；带总超时保护
+// 解析响应头里的 Content-Length（传入已转小写的完整响应头文本）。
+static long long headerContentLength(const std::string& headLower) {
+    const std::string key = "content-length:";
+    size_t pos = 0;
+    while (pos < headLower.size()) {
+        size_t eol = headLower.find("\r\n", pos);
+        size_t end = (eol == std::string::npos) ? headLower.size() : eol;
+        if (end >= pos + key.size() && headLower.compare(pos, key.size(), key) == 0) {
+            std::string v = headLower.substr(pos + key.size(), end - pos - key.size());
+            size_t a = 0;
+            while (a < v.size() && (v[a] == ' ' || v[a] == '\t')) ++a;
+            char* ep = nullptr;
+            long long n = std::strtoll(v.c_str() + a, &ep, 10);
+            if (ep != v.c_str() + a && n >= 0) return n;
+        }
+        if (eol == std::string::npos) break;
+        pos = eol + 2;
+    }
+    return -1;
+}
+
+// 检查 chunked 正文是否已经收到终止块（含 0\r\n 与结尾空行/可选 trailer），
+// 收到即结束读取，不必等服务端主动断开。
+static bool chunkedBodyComplete(const std::string& raw, size_t bodyStart) {
+    size_t pos = bodyStart;
+    while (true) {
+        size_t eol = raw.find("\r\n", pos);
+        if (eol == std::string::npos) return false;
+        std::string line = raw.substr(pos, eol - pos);
+        size_t semi = line.find(';');
+        if (semi != std::string::npos) line.resize(semi);
+        size_t a = 0, b = line.size();
+        while (a < b && (line[a] == ' ' || line[a] == '\t')) ++a;
+        while (b > a && (line[b - 1] == ' ' || line[b - 1] == '\t')) --b;
+        if (a == b) return false;
+        std::string sizeText = line.substr(a, b - a);
+        char* ep = nullptr;
+        unsigned long long chunk = std::strtoull(sizeText.c_str(), &ep, 16);
+        if (ep == sizeText.c_str() || *ep != '\0') return false;
+        pos = eol + 2;
+        if (chunk == 0ULL) {
+            while (true) {
+                size_t te = raw.find("\r\n", pos);
+                if (te == std::string::npos) return false;
+                if (te == pos) return true;
+                pos = te + 2;
+            }
+        }
+        if (chunk > (unsigned long long)(raw.size() - pos)) return false;
+        pos += (size_t)chunk;
+        if (pos + 2 > raw.size()) return false;
+        if (raw[pos] != '\r' || raw[pos + 1] != '\n') return false;
+        pos += 2;
+    }
+}
+
+// 读响应：真正的总截止时间 + 达到 Content-Length / chunked 终止块即提前结束。
 static std::string readAll(int sock, int timeoutMs) {
     std::string out;
     out.reserve(8192);
-    fd_set rfds;
-    struct timeval tv;
-    int remaining = timeoutMs;
-    while (remaining > 0) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(timeoutMs > 0 ? timeoutMs : 1);
+    size_t headerEnd = std::string::npos;
+    long long contentLength = -1;
+    bool chunked = false;
+    while (true) {
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        long long remainingMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        if (remainingMs <= 0) break;
+        fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(sock, &rfds);
-        tv.tv_sec = remaining / 1000;
-        tv.tv_usec = (remaining % 1000) * 1000;
+        struct timeval tv;
+        tv.tv_sec = (time_t)(remainingMs / 1000);
+        tv.tv_usec = (suseconds_t)((remainingMs % 1000) * 1000);
         int rc = select(sock + 1, &rfds, nullptr, nullptr, &tv);
-        if (rc <= 0) break;
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (rc == 0) break;
         char buf[4096];
         ssize_t n = recv(sock, buf, sizeof(buf), 0);
-        if (n <= 0) break;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
         out.append(buf, (size_t)n);
+        if (headerEnd == std::string::npos) {
+            headerEnd = out.find("\r\n\r\n");
+            if (headerEnd != std::string::npos) {
+                std::string headLower = toLower(out.substr(0, headerEnd));
+                contentLength = headerContentLength(headLower);
+                size_t te = headLower.find("transfer-encoding:");
+                if (te != std::string::npos) {
+                    size_t teEnd = headLower.find("\r\n", te);
+                    std::string teLine = headLower.substr(te, teEnd == std::string::npos
+                                                               ? std::string::npos : teEnd - te);
+                    chunked = teLine.find("chunked") != std::string::npos;
+                }
+            }
+        }
+        if (headerEnd != std::string::npos) {
+            size_t bodyStart = headerEnd + 4;
+            if (chunked) {
+                if (chunkedBodyComplete(out, bodyStart)) break;
+            } else if (contentLength >= 0 &&
+                       (long long)(out.size() - bodyStart) >= contentLength) {
+                break;
+            }
+        }
         if ((int)out.size() >= kMaxBodyBytes) break;
     }
     return out;
@@ -181,7 +288,7 @@ static std::string decodeChunked(const std::string& raw) {
         long chunk = strtol(sizeLine.c_str(), nullptr, 16);
         pos = lineEnd + 2;
         if (chunk <= 0) break;
-        if (pos + (size_t)chunk > raw.size()) {
+        if ((size_t)chunk > raw.size() - pos) {
             out.append(raw, pos, raw.size() - pos);
             break;
         }
@@ -349,9 +456,16 @@ std::string resolveHost(const std::string& host) {
     hints.ai_socktype = SOCK_STREAM;
     struct addrinfo* res = nullptr;
     if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || res == nullptr) return "";
-    char buf[64];
+    char buf[INET_ADDRSTRLEN];
+    if (res->ai_addr == nullptr || res->ai_family != AF_INET) {
+        freeaddrinfo(res);
+        return "";
+    }
     struct sockaddr_in* sa = (struct sockaddr_in*)res->ai_addr;
-    inet_ntop(AF_INET, &sa->sin_addr, buf, sizeof(buf));
+    if (inet_ntop(AF_INET, &sa->sin_addr, buf, sizeof(buf)) == nullptr) {
+        freeaddrinfo(res);
+        return "";
+    }
     freeaddrinfo(res);
     return std::string(buf);
 }

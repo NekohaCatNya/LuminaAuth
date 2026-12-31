@@ -29,7 +29,7 @@ object LogForwarder {
         appContext = context.applicationContext
         hostProcess = LogBridge.isServiceProcess()
         if (hostProcess) return
-        // 只在界面的主进程转发：:filedownloader 这类子进程不需要这一步
+        // 只在界面的主进程转发：子进程不需要这一步
         if (Application.getProcessName().orEmpty().contains(":")) return
         serviceRunning = PrefUtils.isServiceRunning(context)
         synchronized(lock) {

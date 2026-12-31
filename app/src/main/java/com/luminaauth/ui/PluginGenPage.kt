@@ -120,6 +120,8 @@ internal fun PluginGenPage(
     var ispChoices by GenSession.ispChoices
     var ispInUsername by GenSession.ispInUsername
     var validationSummary by GenSession.validationSummary
+    var authHint by GenSession.authHint
+    var priorityMode by GenSession.priorityMode
     var ispIdDraft by remember { mutableStateOf("") }
     var ispNameDraft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -232,6 +234,8 @@ internal fun PluginGenPage(
         ispChoices = mergeIsps(result.isps, ispChoices)
         ispInUsername = result.ispInUsername || (wasSuffix && ispChoices.isNotEmpty())
         validationSummary = ""
+        authHint = result.authHint
+        priorityMode = "heuristic"
         applyAutoSelection(result.analysis)
         probeSummary = buildString {
             append("门户：").append(safeEndpoint(result.portalUrl))
@@ -244,6 +248,11 @@ internal fun PluginGenPage(
                 append("（").append(result.ispSource.ifBlank { "自动识别" }).append("）")
             }
             if (result.ispInUsername) append("\n账号模板：带 @运营商 后缀")
+            val hint = result.authHint
+            if (hint?.note?.isNotBlank() == true) append("\n优先方式建议：").append(hint.note)
+            if (hint?.order?.isNotEmpty() == true) {
+                append("\n建议 order：").append(hint.order.joinToString(" → ") { com.luminaauth.plugin.AuthMethod.label(it) })
+            }
             if (result.notes.isNotEmpty()) append("\n").append(result.notes.joinToString("；"))
         }
         LogBuffer.add("PLUGIN", "portal detect source=$source login=${result.method} ${safeEndpoint(result.loginUrl)}")
@@ -403,11 +412,14 @@ internal fun PluginGenPage(
                 return
             }
         }
+        val saveOrder = resolveAuthOrder(priorityMode, authHint)
         val captcha = l.captchaValue.ifBlank { null }
-        if (captcha != null) {
+        if (captcha != null &&
+            saveOrder?.contains(com.luminaauth.plugin.AuthMethod.WEBVIEW_ACTIVITY) != true
+        ) {
             dialog = GenDialog.Message(
                 "这条登录带验证码",
-                "请求里有非空的验证码参数「${captcha.take(12)}」，每次登录都会变，插件没法自动重放。这种校园网需要学校提供免验证码接口，或改用其他认证方式。",
+                "请求里有非空的验证码参数「${captcha.take(12)}」，当前尝试链不会进入前台 WebView。请把优先方式切换为自动、HTTP 优先或仅 WebView，让前台页面由你手动完成验证码。",
             )
             return
         }
@@ -440,6 +452,8 @@ internal fun PluginGenPage(
                 "userKey=$userKey passKey=$passKey isps=${ispChoices.joinToString("/") { it.id }}"
         )
         busy = true
+        val saveManualRequired = authHint?.manualRequired == true || captcha != null
+        val saveWebview = resolveWebviewSpec(saveOrder, authHint, l)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -471,6 +485,9 @@ internal fun PluginGenPage(
                             onlineKeyword = onlineKeyword,
                             offlineKeyword = offlineKeyword,
                             isps = ispChoices,
+                            authOrder = saveOrder,
+                            manualRequired = saveManualRequired,
+                            webview = saveWebview,
                         )
                     )
                     val plugin = PluginManager.saveGenerated(context, "$id.plugin.yaml", yaml)
@@ -730,6 +747,40 @@ internal fun PluginGenPage(
                             lineHeight = 17.sp,
                             color = scheme.onSurfaceContainerVariant,
                         )
+                    }
+                }
+            }
+        }
+
+        item {
+            SectionTitle("优先方式")
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                    Text(
+                        "认证时按顺序尝试：优先 POST/GET 的 HTTP 直连，失败后自动回退后台/前台 WebView。默认自动按此顺序生成。",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceContainerVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PriorityChip("自动", priorityMode == "heuristic") { priorityMode = "heuristic" }
+                        PriorityChip("HTTP 优先", priorityMode == "http") { priorityMode = "http" }
+                        PriorityChip("WebView 优先", priorityMode == "webview") { priorityMode = "webview" }
+                        PriorityChip("仅 WebView", priorityMode == "webview_only") { priorityMode = "webview_only" }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    val order = resolveAuthOrder(priorityMode, authHint)
+                    val desc = when {
+                        order == null -> "未探测到可自动解析的表单：不生成 auth.order（不可自动识别的门户标记为 unsupported）"
+                        else -> "将写入 order：" + order.joinToString(" → ") { com.luminaauth.plugin.AuthMethod.label(it) }
+                    }
+                    Text(desc, fontSize = 10.sp, color = scheme.onSurfaceContainerVariant)
+                    if (priorityMode == "heuristic" && authHint?.note?.isNotBlank() == true) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(authHint?.note.orEmpty(), fontSize = 10.sp, color = scheme.onSurfaceContainerVariant)
                     }
                 }
             }
@@ -1137,6 +1188,73 @@ private fun SectionDivider() {
     )
 }
 
+/** 生成器界面「优先方式」→ auth.order；null 表示不写 auth 段（旧插件默认 [http]）。 */
+private fun resolveAuthOrder(priorityMode: String, hint: HarPluginGenerator.AuthHint?): List<String>? =
+    when (priorityMode) {
+        "http" -> listOf(
+            com.luminaauth.plugin.AuthMethod.HTTP,
+            com.luminaauth.plugin.AuthMethod.WEBVIEW_HEADLESS,
+            com.luminaauth.plugin.AuthMethod.WEBVIEW_ACTIVITY,
+        )
+        "webview" -> listOf(
+            com.luminaauth.plugin.AuthMethod.WEBVIEW_HEADLESS,
+            com.luminaauth.plugin.AuthMethod.HTTP,
+            com.luminaauth.plugin.AuthMethod.WEBVIEW_ACTIVITY,
+        )
+        "webview_only" -> listOf(
+            com.luminaauth.plugin.AuthMethod.WEBVIEW_HEADLESS,
+            com.luminaauth.plugin.AuthMethod.WEBVIEW_ACTIVITY,
+        )
+        else -> hint?.order
+    }
+
+private fun resolveWebviewSpec(
+    order: List<String>?,
+    hint: HarPluginGenerator.AuthHint?,
+    login: HarPluginGenerator.HarRequest?,
+): HarPluginGenerator.WebviewGenSpec? {
+    if (order == null || order.none { com.luminaauth.plugin.AuthMethod.isWebview(it) }) return null
+    val base = hint?.webview
+    val host = login?.host.orEmpty().lowercase()
+    return HarPluginGenerator.WebviewGenSpec(
+        loginPageUrl = base?.loginPageUrl.orEmpty(),
+        allowedHosts = base?.allowedHosts?.ifEmpty { null } ?: listOfNotNull(host.ifEmpty { null }),
+        usernameSelector = base?.usernameSelector
+            ?: "input[autocomplete='username'], input[name*='user'], input[name*='account'], input[name*='uname'], input[type='email'], input[type='tel'], input[type='text'], input:not([type]), input[placeholder*='账号'], input[placeholder*='用户'], input[placeholder*='学号'], input[placeholder*='手机']",
+        passwordSelector = base?.passwordSelector
+            ?: "input[type='password'], input[autocomplete='current-password'], input[name*='pass'], input[name*='pwd']",
+        submitSelector = base?.submitSelector ?: "button[type='submit'], input[type='submit']",
+        waitForSelector = base?.waitForSelector.orEmpty(),
+        iframeSelector = base?.iframeSelector.orEmpty(),
+        failTexts = base?.failTexts ?: listOf("密码错误", "账号或密码错误", "验证码错误", "账号已被锁定"),
+        captchaSelector = base?.captchaSelector
+            ?: ".captcha, .slider-verify, .geetest_panel, .geetest_holder, .nc_wrapper, .nc-container",
+        timeoutMs = base?.timeoutMs ?: 30000,
+        retry = base?.retry ?: 1,
+    )
+}
+
+@Composable
+private fun PriorityChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MiuixTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(scheme.primary.copy(alpha = if (selected) 0.22f else 0.08f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            fontSize = 10.sp,
+            color = if (selected) scheme.primary else scheme.onSurfaceContainerVariant,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+        )
+    }
+}
+
 @Composable
 private fun SmallAction(
     label: String,
@@ -1294,6 +1412,8 @@ private fun YamlPreviewCard() {
     var statusCheckEnabled by GenSession.statusCheckEnabled
     var ispChoices by GenSession.ispChoices
     var ispInUsername by GenSession.ispInUsername
+    var authHint by GenSession.authHint
+    var priorityMode by GenSession.priorityMode
     var preview by remember { mutableStateOf("") }
     var building by remember { mutableStateOf(false) }
     // Analysis 内含几十条请求和响应文本，直接作为 key 会做深比较；
@@ -1303,7 +1423,7 @@ private fun YamlPreviewCard() {
     LaunchedEffect(
         analysisToken, loginIndex, checkIndex, userKey, passKey,
         successKeyword, onlineKeyword, offlineKeyword, ssid, pluginName, pluginId,
-        statusCheckEnabled, ispChoices, ispInUsername,
+        statusCheckEnabled, ispChoices, ispInUsername, authHint, priorityMode,
     ) {
         val a = analysis
         val login = a?.all?.firstOrNull { it.index == loginIndex }
@@ -1324,6 +1444,10 @@ private fun YamlPreviewCard() {
             onlineStatus = emptyList(),
             offlineStatus = emptyList(),
         )
+        // 预览也在进入后台线程前固化 auth/fallback 配置，避免工作线程读 Compose 状态。
+        val previewAuthOrder = resolveAuthOrder(priorityMode, authHint)
+        val previewManualRequired = authHint?.manualRequired == true || loginForBuild.captchaValue.isNotBlank()
+        val previewWebview = resolveWebviewSpec(previewAuthOrder, authHint, loginForBuild)
         preview = withContext(Dispatchers.Default) {
             runCatching {
                 HarPluginGenerator.buildYaml(
@@ -1344,6 +1468,9 @@ private fun YamlPreviewCard() {
                         onlineKeyword = onlineKeyword,
                         offlineKeyword = offlineKeyword,
                         isps = ispChoices,
+                        authOrder = previewAuthOrder,
+                        manualRequired = previewManualRequired,
+                        webview = previewWebview,
                     )
                 )
             }.getOrElse { "// 预览生成失败：${it.message}" }
@@ -1460,4 +1587,6 @@ private object GenSession {
     val ispChoices = mutableStateOf<List<IspDef>>(emptyList())
     val ispInUsername = mutableStateOf(false)
     val validationSummary = mutableStateOf("")
+    val authHint = mutableStateOf<HarPluginGenerator.AuthHint?>(null)
+    val priorityMode = mutableStateOf("heuristic")
 }

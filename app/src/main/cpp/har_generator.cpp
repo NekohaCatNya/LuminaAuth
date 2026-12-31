@@ -44,9 +44,17 @@ struct JsonValue {
     bool isNum() const { return type == Type::Num; }
 };
 
+struct JsonDepthScope {
+    int& depth;
+    explicit JsonDepthScope(int& d) : depth(d) { ++depth; }
+    ~JsonDepthScope() { --depth; }
+};
+
 struct JsonParser {
     const std::string& s;
     size_t i = 0;
+    int depth = 0;
+    static constexpr int kMaxDepth = 64;
     explicit JsonParser(const std::string& text) : s(text) {}
 
     void ws() { while (i < s.size() && std::isspace((unsigned char)s[i])) ++i; }
@@ -64,7 +72,7 @@ struct JsonParser {
         if (c == '{') return object();
         if (c == '[') return array();
         if (c == 't' || c == 'f') return boolValue();
-        if (c == 'n') { i += 4; return JsonValue{}; }
+        if (c == 'n') { i = std::min(s.size(), i + 4); return JsonValue{}; }
         return numberValue();
     }
 
@@ -126,16 +134,19 @@ struct JsonParser {
 
     JsonValue boolValue() {
         JsonValue v; v.type = JsonValue::Type::Bool;
-        if (i < s.size() && s[i] == 't') { v.boolean = true; i += 4; }
-        else { v.boolean = false; i += 5; }
+        if (i < s.size() && s[i] == 't') { v.boolean = true; i = std::min(s.size(), i + 4); }
+        else { v.boolean = false; i = std::min(s.size(), i + 5); }
         return v;
     }
 
     JsonValue object() {
+        if (depth >= kMaxDepth) throw std::runtime_error("json nesting too deep");
+        JsonDepthScope depthGuard(depth);
         JsonValue v; v.type = JsonValue::Type::Obj;
         ++i;
         while (i < s.size()) {
             ws();
+            if (i >= s.size()) break;
             if (s[i] == '}') { ++i; break; }
             JsonValue key = stringValue();
             ws();
@@ -149,10 +160,13 @@ struct JsonParser {
     }
 
     JsonValue array() {
+        if (depth >= kMaxDepth) throw std::runtime_error("json nesting too deep");
+        JsonDepthScope depthGuard(depth);
         JsonValue v; v.type = JsonValue::Type::Arr;
         ++i;
         while (i < s.size()) {
             ws();
+            if (i >= s.size()) break;
             if (s[i] == ']') { ++i; break; }
             v.arr.push_back(value());
             ws();
@@ -168,7 +182,9 @@ std::optional<JsonValue> parseJson(const std::string& body) {
     size_t end = body.rfind('}');
     if (start == std::string::npos || end == std::string::npos || end <= start) return std::nullopt;
     try {
-        return JsonParser(body.substr(start, end - start + 1)).parse();
+        std::string json = body.substr(start, end - start + 1);
+        JsonParser parser(json);
+        return parser.parse();
     } catch (...) {
         return std::nullopt;
     }
@@ -719,7 +735,7 @@ ChunkedBody decodeChunked(const std::string& raw) {
             }
             break;
         }
-        if (pos + (size_t)size > raw.size()) {
+        if ((size_t)size > raw.size() - pos) {
             out.body += raw.substr(pos);
             pos = raw.size();
             break;

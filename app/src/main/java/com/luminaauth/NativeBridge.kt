@@ -44,6 +44,8 @@ object NativeBridge {
     @JvmStatic external fun nativePluginLoad(yaml: String, fileName: String, source: String): String
     @JvmStatic external fun nativePluginCheck(pluginId: String, stateJson: String): String
     @JvmStatic external fun nativePluginLogin(pluginId: String, stateJson: String): String
+    /** 取插件的 auth / fallback 配置（含插件内容 hash）。 */
+    @JvmStatic external fun nativeGetAuthConfig(pluginId: String): String
     @JvmStatic external fun nativeTcpPing(host: String, port: Int): Boolean
     @JvmStatic external fun nativeResolveHost(host: String): String
     @JvmStatic external fun nativeSetBindIface(iface: String): Unit

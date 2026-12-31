@@ -390,7 +390,14 @@ fun SettingsPageGlass(
             SectionTitle("权限")
             Card(Modifier.fillMaxWidth()) {
                 GlassPermRow("定位权限", "识别校园网 WiFi 必需", locGranted) {
-                    locLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                    if (com.luminaauth.WifiSsidReader.hasSsidPermission(context)) {
+                        // 权限已有但定位服务关闭：直接跳到系统定位开关
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        }
+                    } else {
+                        locLauncher.launch(com.luminaauth.WifiSsidReader.ssidPermission())
+                    }
                 }
                 GlassPermRow("通知权限", "后台认证状态提醒", notifGranted) {
                     if (Build.VERSION.SDK_INT >= 33) {
@@ -629,9 +636,8 @@ private fun openAutoStartSettingsCompat(context: Context) {
 }
 
 private fun isLocationGrantedCompat(context: Context): Boolean =
-    androidx.core.content.ContextCompat.checkSelfPermission(
-        context, Manifest.permission.ACCESS_FINE_LOCATION
-    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    com.luminaauth.WifiSsidReader.hasSsidPermission(context) &&
+        com.luminaauth.WifiSsidReader.isLocationServiceEnabled(context)
 
 private fun isNotificationGrantedCompat(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < 33) return true

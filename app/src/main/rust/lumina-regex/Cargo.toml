@@ -1,0 +1,19 @@
+[package]
+name = "lumina_regex"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "lumina_regex"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+regex = { version = "=1.11.1", default-features = false, features = ["std", "perf", "unicode"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

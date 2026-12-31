@@ -18,7 +18,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.content.pm.ServiceInfo
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.luminaauth.plugin.PluginManager
 import com.luminaauth.plugin.resolveIsp
 import java.net.NetworkInterface
@@ -87,16 +89,7 @@ class AutoLoginService : Service() {
             // 服务本来没在跑：不要去把它启动起来（用户可能已经关掉了自动认证），
             // 它下次自己启动时自然会读到最新配置。
             if (!PrefUtils.isServiceRunning(context)) return
-            runCatching {
-                val i = Intent(context, AutoLoginService::class.java).setPackage(context.packageName)
-                i.action = ACTION_REFRESH
-                i.putExtra("reason", reason)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(i)
-                } else {
-                    context.startService(i)
-                }
-            }
+            ServiceLaunch.startAutoLogin(context, ACTION_REFRESH, reason)
         }
 
         @JvmStatic
@@ -138,7 +131,7 @@ class AutoLoginService : Service() {
             lastStatusKey = key
             try {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !channelCreated) {
+                if (!channelCreated) {
                     val channel = NotificationChannel(CHANNEL_ID, "校园网自动认证服务", NotificationManager.IMPORTANCE_LOW)
                     channel.setShowBadge(false)
                     nm.createNotificationChannel(channel)
@@ -335,6 +328,7 @@ class AutoLoginService : Service() {
                 nextInterval = computeSlowPollInterval()
             } else if (ssid.isEmpty() || "<unknown ssid>".equals(ssid, ignoreCase = true)) {
                 LogBuffer.addDetail("POLL", "ssid=na keep s=$status")
+                if (wifiOn) warnSsidUnreadable()
                 nextInterval = minOf(computeSlowPollInterval(), 3000)
             } else if (!isTargetSsid(ssid)) {
                 if (status != AuthStatus.NOT_CAMPUS) {
@@ -462,7 +456,17 @@ class AutoLoginService : Service() {
         }
         PrefUtils.setServiceRunning(this, true)
         LogBuffer.add("SVC", "start")
-        startForeground(NOTIFY_ID, buildNotification("校园网自动认证", "后台监听校园网 WiFi，自动完成登录"))
+        // Android 14+ 前台服务必须声明并传入类型（specialUse）
+        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(
+            this, NOTIFY_ID,
+            buildNotification("校园网自动认证", "后台监听校园网 WiFi，自动完成登录"),
+            fgType,
+        )
         registerNetworkReceiver()
         boostPriorityIfEnhanced(this)
         try {
@@ -562,14 +566,9 @@ class AutoLoginService : Service() {
         super.onTaskRemoved(rootIntent)
         try {
             if (PrefUtils.isAutoAuthEnabled(this)) {
-                val restart = Intent(this, AutoLoginService::class.java)
-                restart.setPackage(packageName)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(restart)
-                } else {
-                    startService(restart)
+                if (ServiceLaunch.startAutoLogin(this)) {
+                    LogBuffer.add("SVC", "task_removed act=restart")
                 }
-                LogBuffer.add("SVC", "task_removed act=restart")
             }
         } catch (e: Exception) {
             LogBuffer.add("SVC", "task_removed restart_err=${e.message}")
@@ -578,6 +577,7 @@ class AutoLoginService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        runCatching { com.luminaauth.fallback.FallbackCoordinator.cancelActive("service_destroy") }
         if (instance === this) instance = null
         LogBuffer.add("SVC", "stop")
         try { unregisterReceiver(networkReceiver) } catch (_: Exception) {}
@@ -789,12 +789,14 @@ class AutoLoginService : Service() {
     private fun readValidSsid(): String? {
         if (!isWifiConnected()) return null
         return try {
-            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                ?: return null
-            val info = wifi.connectionInfo ?: return null
-            val state = info.supplicantState
-            val ssid = normalizeSsid(info.ssid)
-            if (ssid.isEmpty() || ssid.equals("<unknown ssid>", ignoreCase = true)) {
+            val r = WifiSsidReader.read(applicationContext)
+            if (r.permissionDenied || r.locationOff) {
+                LogBuffer.addDetail("EVT", "ssid_read perm_denied=${if (r.permissionDenied) 1 else 0} loc_off=${if (r.locationOff) 1 else 0} act=notify_only")
+                return null
+            }
+            val state = r.supplicantState
+            val ssid = r.ssid.orEmpty()
+            if (ssid.isEmpty()) {
                 LogBuffer.addDetail("EVT", "ssid_read state=$state ssid=unknown")
                 return null
             }
@@ -872,7 +874,7 @@ class AutoLoginService : Service() {
 
     private fun buildNotification(title: String, text: String): Notification {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !channelCreated) {
+        if (!channelCreated) {
             val channel = NotificationChannel(CHANNEL_ID, "校园网自动认证服务", NotificationManager.IMPORTANCE_LOW)
             channel.setShowBadge(false)
             nm.createNotificationChannel(channel)
@@ -958,13 +960,52 @@ class AutoLoginService : Service() {
         val now = System.currentTimeMillis()
         if (now - lastSsidWarnAt < 60_000L) return
         lastSsidWarnAt = now
+        val r = WifiSsidReader.read(applicationContext)
+        // 后台无权限 / 定位关闭：降级为通知用户点开，不强行认证
+        if (r.permissionDenied || r.locationOff) {
+            val msg = when {
+                r.permissionDenied && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                    "需要「附近设备」权限才能识别校园网名称，点此打开应用授权"
+                r.permissionDenied -> "需要定位权限才能识别校园网名称，点此打开应用授权"
+                else -> "定位服务已关闭，无法识别校园网名称，点此打开应用并开启定位"
+            }
+            notifySsidPermission(msg)
+            updateStatus(this, Phase.WAITING, "校园网自动认证", msg)
+            LogBuffer.add("SVC", "ssid_unreadable perm_denied=${if (r.permissionDenied) 1 else 0} loc_off=${if (r.locationOff) 1 else 0} act=notify_only")
+            return
+        }
         updateStatus(
             this,
             Phase.WAITING,
             "校园网自动认证",
-            "已连接 WiFi，但暂时读不到网络名称；若持续出现，请把定位权限设为始终允许并开启定位"
+            "已连接 WiFi，但暂时读不到网络名称；若持续出现，请确认系统允许应用读取 WiFi 信息"
         )
         LogBuffer.add("SVC", "ssid_unreadable notify=1")
+    }
+
+    private fun notifySsidPermission(message: String) {
+        try {
+            val ctx = applicationContext
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (nm != null) {
+                val ch = NotificationChannel("campus_wifi_permission", "校园网识别权限提醒", NotificationManager.IMPORTANCE_DEFAULT)
+                nm.createNotificationChannel(ch)
+            }
+            val pi = android.app.PendingIntent.getActivity(
+                ctx, 2004,
+                Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+            )
+            val n = NotificationCompat.Builder(ctx, "campus_wifi_permission")
+                .setSmallIcon(android.R.drawable.ic_popup_sync)
+                .setContentTitle("校园网自动认证")
+                .setContentText(message)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .build()
+            nm?.notify(2004, n)
+        } catch (_: Throwable) {}
     }
 
     private fun performAutoLogin(ssid: String) {
@@ -1087,12 +1128,26 @@ class AutoLoginService : Service() {
                         } else if ("offline" == status) {
                             val macNow = getCurrentMac()
                             LogBuffer.addDetail("AUTH", "attempt=$attempt mac=${if (macNow == "000000000000") "fallback" else "ok"}")
-                            val r = LoginService.doLogin(username, password, isp, ip, macNow)
+                            val r = if (plugin != null) {
+                                com.luminaauth.fallback.FallbackCoordinator.authenticate(
+                                    this@AutoLoginService, plugin, username, password, isp, ip, macNow, ssid,
+                                )
+                            } else {
+                                val lr = LoginService.doLogin(username, password, isp, ip, macNow)
+                                com.luminaauth.fallback.FallbackCoordinator.AuthResult(lr.success, lr.message, "http")
+                            }
                             success = r.success
                             message = r.message
-                            LogBuffer.add("AUTH", "attempt=$attempt login=${if (r.success) "ok" else "fail"}")
-                            LogBuffer.addDetail("AUTH", "attempt=$attempt login=${if (r.success) "ok" else "fail"}")
+                            LogBuffer.add("AUTH", "attempt=$attempt login=${if (r.success) "ok" else "fail"}"
+                                + (r.method?.let { " method=$it" } ?: ""))
+                            LogBuffer.addDetail("AUTH", "attempt=$attempt login=${if (r.success) "ok" else "fail"}"
+                                + (r.method?.let { " method=$it" } ?: ""))
                             if (success) break
+                            if (r.stopRetry) {
+                                LogBuffer.add("AUTH", "attempt=$attempt stop reason=terminal")
+                                LogBuffer.addDetail("AUTH", "attempt=$attempt stop reason=terminal")
+                                break
+                            }
                         } else {
                             message = "认证服务器暂不可达，等待重试"
                         }
@@ -1205,11 +1260,8 @@ class AutoLoginService : Service() {
             } catch (_: Exception) {}
         }
         try {
-            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            wifi?.connectionInfo?.let {
-                val s = normalizeSsid(it.ssid)
-                if (s.isNotEmpty() && !s.equals("<unknown ssid>", ignoreCase = true)) return s
-            }
+            val s = WifiSsidReader.currentSsid(applicationContext) ?: ""
+            if (s.isNotEmpty() && !s.equals("<unknown ssid>", ignoreCase = true)) return s
         } catch (_: Exception) {}
         return ""
     }
@@ -1233,8 +1285,7 @@ class AutoLoginService : Service() {
             } catch (_: Exception) {}
         }
         try {
-            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            wifi?.connectionInfo?.let { b ->
+            WifiSsidReader.currentWifiInfo(applicationContext)?.let { b ->
                 b.bssid?.let { if (it.isNotEmpty()) return it.uppercase() }
             }
         } catch (_: Exception) {}
@@ -1262,12 +1313,7 @@ class AutoLoginService : Service() {
         } catch (_: Throwable) {
         }
         try {
-            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            val info = wifi?.connectionInfo
-            if (info != null && info.supplicantState == SupplicantState.COMPLETED) {
-                val ssid = normalizeSsid(info.ssid)
-                if (ssid.isNotEmpty() && !ssid.equals("<unknown ssid>", ignoreCase = true)) return true
-            }
+            if (WifiSsidReader.isWifiConnected(applicationContext)) return true
         } catch (_: Throwable) {
         }
         try {
@@ -1308,8 +1354,7 @@ class AutoLoginService : Service() {
         } catch (_: Throwable) {
         }
         try {
-            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            normalize(wifi?.connectionInfo?.macAddress)?.let { return it }
+            normalize(WifiSsidReader.currentWifiInfo(applicationContext)?.macAddress)?.let { return it }
         } catch (_: Throwable) {
         }
         return "000000000000"

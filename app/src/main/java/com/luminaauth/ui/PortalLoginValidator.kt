@@ -352,8 +352,7 @@ internal object PortalLoginValidator {
             }
         }
         val raw = runCatching {
-            (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
-                ?.connectionInfo?.macAddress
+            com.luminaauth.WifiSsidReader.currentWifiInfo(context.applicationContext)?.macAddress
         }.getOrNull()
         return normalize(raw) ?: "000000000000"
     }

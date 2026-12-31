@@ -150,7 +150,7 @@ internal fun OobePermissionScreen(
                 advanceToken++
             } else {
                 continuing = false
-                if (!canAskAgain(activity, Manifest.permission.ACCESS_FINE_LOCATION)) {
+                if (!canAskAgain(activity, com.luminaauth.WifiSsidReader.ssidPermission())) {
                     openAppDetailsSettings(context)
                 }
             }
@@ -175,9 +175,12 @@ internal fun OobePermissionScreen(
     // 点列表项直接申请：能弹框就弹框，已被永久拒绝（系统不再弹框）就跳对应系统设置页，避免点了没反应
     val requestLocation: () -> Unit = {
         if (!isLocationGranted(context)) {
-            if (canShowRequestDialog(activity, Manifest.permission.ACCESS_FINE_LOCATION, locationRequested)) {
+            if (com.luminaauth.WifiSsidReader.hasSsidPermission(context)) {
+                // 权限已有但定位服务关闭：跳到系统定位开关
+                runCatching { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+            } else if (canShowRequestDialog(activity, com.luminaauth.WifiSsidReader.ssidPermission(), locationRequested)) {
                 locationRequested = true
-                locationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                locationLauncher.launch(com.luminaauth.WifiSsidReader.ssidPermission())
             } else {
                 openAppDetailsSettings(context)
             }
@@ -199,10 +202,12 @@ internal fun OobePermissionScreen(
         if (!continuing) return@LaunchedEffect
         when {
             !isLocationGranted(context) -> {
-                // 还能弹系统授权框就直接弹；已被永久拒绝（系统不再弹框）就跳应用详情页让用户手动允许，返回后再点继续
-                if (canShowRequestDialog(activity, Manifest.permission.ACCESS_FINE_LOCATION, locationRequested)) {
+                if (com.luminaauth.WifiSsidReader.hasSsidPermission(context)) {
+                    continuing = false
+                    runCatching { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                } else if (canShowRequestDialog(activity, com.luminaauth.WifiSsidReader.ssidPermission(), locationRequested)) {
                     locationRequested = true
-                    locationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                    locationLauncher.launch(com.luminaauth.WifiSsidReader.ssidPermission())
                 } else {
                     continuing = false
                     openAppDetailsSettings(context)
@@ -452,9 +457,8 @@ private fun openNotificationSettings(context: Context) {
 }
 
 private fun isLocationGranted(context: Context): Boolean =
-    ContextCompat.checkSelfPermission(
-        context, Manifest.permission.ACCESS_FINE_LOCATION
-    ) == PackageManager.PERMISSION_GRANTED
+    com.luminaauth.WifiSsidReader.hasSsidPermission(context) &&
+        com.luminaauth.WifiSsidReader.isLocationServiceEnabled(context)
 
 private fun isNotificationGranted(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < 33) return true

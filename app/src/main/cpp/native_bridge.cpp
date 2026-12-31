@@ -1,6 +1,10 @@
 #include <jni.h>
-#include <string>
 #include <android/log.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <string>
 
 #include "log_ring_buffer.h"
 #include "fast_json.h"
@@ -15,54 +19,165 @@
 // 超出后覆盖最旧的一条。isDetail 参数保留仅为兼容旧 JNI 签名，不再区分缓冲。
 static constexpr size_t kLogCapacity = 1000;
 
-static lumina::LogRingBuffer* g_log = nullptr;
+static lumina::LogRingBuffer& logBuffer() {
+    static lumina::LogRingBuffer instance(kLogCapacity);
+    return instance;
+}
 
 static JavaVM* g_javaVm = nullptr;
+static std::mutex g_httpsMutex;
 static jclass g_httpsClass = nullptr;
 static jmethodID g_httpsMethod = nullptr;
 static const char* kHttpsMethodSig =
     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;";
 
+// 安全读取 Java String：null / GetStringUTFChars 失败都走 fallback，不会把空指针交给 std::string。
+static std::string jniString(JNIEnv* env, jstring value, const char* fallback = "") {
+    if (env == nullptr || value == nullptr) return fallback ? std::string(fallback) : std::string();
+    const char* chars = env->GetStringUTFChars(value, nullptr);
+    if (chars == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return fallback ? std::string(fallback) : std::string();
+    }
+    std::string out(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return out;
+}
+
+static void appendUnicodeEscape(std::string& out, unsigned cp) {
+    static const char* hex = "0123456789abcdef";
+    out += "\\u";
+    out.push_back(hex[(cp >> 12) & 0xF]);
+    out.push_back(hex[(cp >> 8) & 0xF]);
+    out.push_back(hex[(cp >> 4) & 0xF]);
+    out.push_back(hex[cp & 0xF]);
+}
+
+// 把任意字节串转成合法 JSON 字符串内容，并保证最终字节序列是合法 Modified UTF-8：
+// - ASCII 控制字符/引号/反斜杠按 JSON 转义；
+// - 合法 UTF-8 的 BMP 字符原样输出（Modified UTF-8 与 UTF-8 在 BMP 非 NUL 范围内一致）；
+// - 4 字节 UTF-8 补充平面字符转成 \uXXXX\uXXXX 代理对；
+// - Modified UTF-8 的 C0 80（嵌入 NUL）转成 \u0000；
+// - 非法 UTF-8 字节替换成 \uFFFD，避免 NewStringUTF 收到非法编码。
+static void appendJsonEscapedUtf8(std::string& out, const std::string& in) {
+    size_t i = 0;
+    while (i < in.size()) {
+        unsigned char c = (unsigned char)in[i];
+        if (c < 0x80) {
+            switch (c) {
+                case '"': out += "\\\""; break;
+                case '\\': out += "\\\\"; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                case '\b': out += "\\b"; break;
+                case '\f': out += "\\f"; break;
+                default:
+                    if (c < 0x20) appendUnicodeEscape(out, c);
+                    else out.push_back((char)c);
+            }
+            ++i;
+            continue;
+        }
+        if (c == 0xC0 && i + 1 < in.size() && (unsigned char)in[i + 1] == 0x80) {
+            appendUnicodeEscape(out, 0);
+            i += 2;
+            continue;
+        }
+        unsigned cp = 0;
+        size_t len = 0;
+        unsigned minCp = 0;
+        if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; len = 2; minCp = 0x80; }
+        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; len = 3; minCp = 0x800; }
+        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; len = 4; minCp = 0x10000; }
+        bool valid = len > 0 && i + len <= in.size();
+        if (valid) {
+            for (size_t k = 1; k < len; ++k) {
+                unsigned char cc = (unsigned char)in[i + k];
+                if ((cc & 0xC0) != 0x80) { valid = false; break; }
+                cp = (cp << 6) | (cc & 0x3F);
+            }
+            if (valid && (cp < minCp || cp > 0x10FFFF)) valid = false;
+        }
+        if (!valid) {
+            appendUnicodeEscape(out, 0xFFFD);
+            ++i;
+            continue;
+        }
+        if (cp >= 0xD800 && cp <= 0xDFFF) {
+            // 输入可能来自 GetStringUTFChars 的 Modified UTF-8（代理对是 3+3 字节），
+            // 也可能来自网络普通 UTF-8（合法 UTF-8 本不该出现代理码点）；统一转义成 JSON \uXXXX。
+            appendUnicodeEscape(out, cp);
+        } else if (cp <= 0xFFFF) {
+            out.append(in, i, len);
+        } else {
+            unsigned v = cp - 0x10000;
+            appendUnicodeEscape(out, 0xD800 + (v >> 10));
+            appendUnicodeEscape(out, 0xDC00 + (v & 0x3FF));
+        }
+        i += len;
+    }
+}
+
+static std::string jsonEscape(const std::string& in) {
+    std::string out;
+    out.reserve(in.size() + 16);
+    appendJsonEscapedUtf8(out, in);
+    return out;
+}
+
 extern "C" {
 
 JNIEXPORT void JNICALL
 Java_com_luminaauth_NativeBridge_nativeInit(JNIEnv* env, jclass cls) {
-    if (!g_log) g_log = new lumina::LogRingBuffer(kLogCapacity);
-    env->GetJavaVM(&g_javaVm);
+    if (env != nullptr) {
+        std::lock_guard<std::mutex> lock(g_httpsMutex);
+        env->GetJavaVM(&g_javaVm);
+    }
     LOGD("Native bridge initialized");
 }
 
 JNIEXPORT void JNICALL
 Java_com_luminaauth_NativeBridge_nativeRegisterHttpsTransport(JNIEnv* env, jclass cls, jclass clazz) {
+    if (env == nullptr) return;
+    std::lock_guard<std::mutex> lock(g_httpsMutex);
     if (g_httpsClass != nullptr) {
         env->DeleteGlobalRef(g_httpsClass);
         g_httpsClass = nullptr;
         g_httpsMethod = nullptr;
     }
     if (clazz == nullptr) return;
-    g_httpsClass = (jclass)env->NewGlobalRef(clazz);
-    if (g_httpsClass == nullptr) return;
-    g_httpsMethod = env->GetStaticMethodID(g_httpsClass, "request", kHttpsMethodSig);
-    if (g_httpsMethod == nullptr) {
-        env->ExceptionClear();
-        env->DeleteGlobalRef(g_httpsClass);
-        g_httpsClass = nullptr;
+    jclass global = (jclass)env->NewGlobalRef(clazz);
+    if (global == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
     }
+    jmethodID method = env->GetStaticMethodID(global, "request", kHttpsMethodSig);
+    if (method == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        env->DeleteGlobalRef(global);
+        return;
+    }
+    g_httpsClass = global;
+    g_httpsMethod = method;
 }
 
 JNIEXPORT void JNICALL
 Java_com_luminaauth_NativeBridge_nativeAddLogRaw(JNIEnv* env, jclass cls, jstring line) {
-    if (!g_log || line == nullptr) return;
+    if (env == nullptr || line == nullptr) return;
     const char* cstr = env->GetStringUTFChars(line, nullptr);
-    if (cstr == nullptr) return;
-    g_log->push(cstr);
+    if (cstr == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
+    logBuffer().push(cstr);
     env->ReleaseStringUTFChars(line, cstr);
 }
 
 JNIEXPORT jlongArray JNICALL
 Java_com_luminaauth_NativeBridge_nativeLogBounds(JNIEnv* env, jclass cls) {
     uint64_t first = 0, last = 0;
-    if (g_log) g_log->bounds(first, last);
+    logBuffer().bounds(first, last);
     jlongArray out = env->NewLongArray(2);
     if (out == nullptr) return nullptr;
     jlong vals[2] = {(jlong)first, (jlong)last};
@@ -72,23 +187,28 @@ Java_com_luminaauth_NativeBridge_nativeLogBounds(JNIEnv* env, jclass cls) {
 
 JNIEXPORT jstring JNICALL
 Java_com_luminaauth_NativeBridge_nativeLogRange(JNIEnv* env, jclass cls, jlong startSeq, jint count) {
-    if (!g_log || count <= 0) return env->NewStringUTF("");
-    std::string out = g_log->getRange((uint64_t)startSeq, (size_t)count);
+    if (count <= 0) return env->NewStringUTF("");
+    std::string out = logBuffer().getRange((uint64_t)startSeq, (size_t)count);
     return env->NewStringUTF(out.c_str());
 }
 
 JNIEXPORT void JNICALL
 Java_com_luminaauth_NativeBridge_nativeAddLog(JNIEnv* env, jclass cls, jstring line, jboolean isDetail) {
-    const char* cstr = env->GetStringUTFChars(line, nullptr);
     (void)isDetail;
-    g_log->push(cstr);
+    if (env == nullptr || line == nullptr) return;
+    const char* cstr = env->GetStringUTFChars(line, nullptr);
+    if (cstr == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return;
+    }
+    logBuffer().push(cstr);
     env->ReleaseStringUTFChars(line, cstr);
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_luminaauth_NativeBridge_nativeGetAllText(JNIEnv* env, jclass cls, jboolean isDetail) {
     (void)isDetail;
-    std::string out = g_log->getAllText();
+    std::string out = logBuffer().getAllText();
     return env->NewStringUTF(out.c_str());
 }
 
@@ -97,80 +217,70 @@ Java_com_luminaauth_NativeBridge_nativeGetTailText(JNIEnv* env, jclass cls, jboo
     (void)isDetail;
     std::string out;
     const size_t limit = maxLines > 0 ? static_cast<size_t>(maxLines) : 0;
-    out = g_log->getTailText(limit);
+    out = logBuffer().getTailText(limit);
     return env->NewStringUTF(out.c_str());
 }
 
 JNIEXPORT void JNICALL
 Java_com_luminaauth_NativeBridge_nativeClear(JNIEnv* env, jclass cls, jboolean isDetail) {
     (void)isDetail;
-    g_log->clear();
+    logBuffer().clear();
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_luminaauth_NativeBridge_nativeParseDrcom(JNIEnv* env, jclass cls, jstring body) {
-    const char* cbody = env->GetStringUTFChars(body, nullptr);
-    lumina::LoginResponse res = lumina::parseDrcomResponse(std::string(cbody));
-    env->ReleaseStringUTFChars(body, cbody);
-
-    // 返回 JSON 格式结果: {"valid":1,"result":1,"msg":"xxx"}
-    char buf[1024];
-    snprintf(buf, sizeof(buf), "{\"valid\":%d,\"result\":%d,\"msg\":\"%s\"}",
-             res.valid ? 1 : 0, res.result, res.msg.c_str());
-    return env->NewStringUTF(buf);
+    std::string input = jniString(env, body);
+    lumina::LoginResponse res = lumina::parseDrcomResponse(input);
+    // 返回 JSON 格式结果: {"valid":1,"result":1,"msg":"xxx"}，不再使用固定 1024 缓冲，msg 做完整 JSON 转义。
+    std::string out = "{\"valid\":" + std::to_string(res.valid ? 1 : 0) +
+                      ",\"result\":" + std::to_string(res.result) +
+                      ",\"msg\":\"" + jsonEscape(res.msg) + "\"}";
+    return env->NewStringUTF(out.c_str());
 }
-
 
 // 插件体系：YAML 解析、校验、check/login 全在 C++；Kotlin 只传文本与运行期状态。
 JNIEXPORT jstring JNICALL
 Java_com_luminaauth_NativeBridge_nativePluginLoad(JNIEnv* env, jclass cls,
                                                   jstring yaml, jstring fileName, jstring source) {
-    const char* cy = env->GetStringUTFChars(yaml, nullptr);
-    const char* cf = (fileName != nullptr) ? env->GetStringUTFChars(fileName, nullptr) : "";
-    const char* cs = (source != nullptr) ? env->GetStringUTFChars(source, nullptr) : "";
-    std::string json = lumina::pluginLoadJson(std::string(cy), std::string(cf), std::string(cs));
-    env->ReleaseStringUTFChars(yaml, cy);
-    if (fileName != nullptr) env->ReleaseStringUTFChars(fileName, cf);
-    if (source != nullptr) env->ReleaseStringUTFChars(source, cs);
+    std::string json = lumina::pluginLoadJson(jniString(env, yaml),
+                                             jniString(env, fileName),
+                                             jniString(env, source));
     return env->NewStringUTF(json.c_str());
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_luminaauth_NativeBridge_nativePluginCheck(JNIEnv* env, jclass cls,
                                                     jstring pluginId, jstring stateJson) {
-    const char* cid = env->GetStringUTFChars(pluginId, nullptr);
-    const char* cstate = (stateJson != nullptr) ? env->GetStringUTFChars(stateJson, nullptr) : "{}";
-    std::string json = lumina::pluginCheckJson(std::string(cid), std::string(cstate));
-    env->ReleaseStringUTFChars(pluginId, cid);
-    if (stateJson != nullptr) env->ReleaseStringUTFChars(stateJson, cstate);
+    std::string json = lumina::pluginCheckJson(jniString(env, pluginId),
+                                               jniString(env, stateJson, "{}"));
     return env->NewStringUTF(json.c_str());
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_luminaauth_NativeBridge_nativePluginLogin(JNIEnv* env, jclass cls,
                                                     jstring pluginId, jstring stateJson) {
-    const char* cid = env->GetStringUTFChars(pluginId, nullptr);
-    const char* cstate = (stateJson != nullptr) ? env->GetStringUTFChars(stateJson, nullptr) : "{}";
-    std::string json = lumina::pluginLoginJson(std::string(cid), std::string(cstate));
-    env->ReleaseStringUTFChars(pluginId, cid);
-    if (stateJson != nullptr) env->ReleaseStringUTFChars(stateJson, cstate);
+    std::string json = lumina::pluginLoginJson(jniString(env, pluginId),
+                                               jniString(env, stateJson, "{}"));
+    return env->NewStringUTF(json.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeGetAuthConfig(JNIEnv* env, jclass cls, jstring pluginId) {
+    if (pluginId == nullptr) return env->NewStringUTF("{\"ok\":false,\"error\":\"plugin_not_loaded\"}");
+    std::string json = lumina::pluginAuthConfigJson(jniString(env, pluginId));
     return env->NewStringUTF(json.c_str());
 }
 
 JNIEXPORT void JNICALL
 Java_com_luminaauth_NativeBridge_nativeSetBindIface(JNIEnv* env, jclass cls, jstring iface) {
-    const char* ciface = env->GetStringUTFChars(iface, nullptr);
-    lumina::setBindInterface(std::string(ciface));
-    env->ReleaseStringUTFChars(iface, ciface);
+    lumina::setBindInterface(jniString(env, iface));
 }
 
 // HAR / 小黄鸟原始会话解析与插件生成：解析、打分、字段识别、YAML 全在 C++。
 JNIEXPORT jstring JNICALL
 Java_com_luminaauth_NativeBridge_nativeHarAnalyze(JNIEnv* env, jclass cls,
                                                   jstring raw, jboolean rawOnly) {
-    const char* c = env->GetStringUTFChars(raw, nullptr);
-    std::string json = lumina::harAnalyzeJson(std::string(c), rawOnly == JNI_TRUE);
-    env->ReleaseStringUTFChars(raw, c);
+    std::string json = lumina::harAnalyzeJson(jniString(env, raw), rawOnly == JNI_TRUE);
     return env->NewStringUTF(json.c_str());
 }
 
@@ -178,47 +288,16 @@ JNIEXPORT jstring JNICALL
 Java_com_luminaauth_NativeBridge_nativeHarCheckFromPlugin(JNIEnv* env, jclass cls,
                                                           jstring checkJson,
                                                           jstring globalHeadersJson) {
-    const char* cc = env->GetStringUTFChars(checkJson, nullptr);
-    const char* cg = (globalHeadersJson != nullptr)
-                         ? env->GetStringUTFChars(globalHeadersJson, nullptr) : "{}";
-    std::string json = lumina::harCheckFromPluginJson(std::string(cc), std::string(cg));
-    env->ReleaseStringUTFChars(checkJson, cc);
-    if (globalHeadersJson != nullptr) env->ReleaseStringUTFChars(globalHeadersJson, cg);
+    std::string json = lumina::harCheckFromPluginJson(jniString(env, checkJson),
+                                                      jniString(env, globalHeadersJson, "{}"));
     return env->NewStringUTF(json.c_str());
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_luminaauth_NativeBridge_nativeHarBuildYaml(JNIEnv* env, jclass cls,
                                                     jstring specJson) {
-    const char* c = env->GetStringUTFChars(specJson, nullptr);
-    std::string json = lumina::harBuildYamlJson(std::string(c));
-    env->ReleaseStringUTFChars(specJson, c);
+    std::string json = lumina::harBuildYamlJson(jniString(env, specJson));
     return env->NewStringUTF(json.c_str());
-}
-
-// 把响应体转义成 JSON 字符串字面量（引号、反斜杠、换行、控制字符）
-static std::string jsonEscape(const std::string& in) {
-    std::string out;
-    out.reserve(in.size() + 16);
-    for (size_t i = 0; i < in.size(); ++i) {
-        unsigned char c = (unsigned char)in[i];
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (c < 0x20) {
-                    char buf[8];
-                    snprintf(buf, sizeof(buf), "\\u%04x", c);
-                    out += buf;
-                } else {
-                    out += (char)c;
-                }
-        }
-    }
-    return out;
 }
 
 // 认证等 HTTP 请求：走原生 socket，按 SO_BINDTODEVICE 绑定的网卡出站。
@@ -228,21 +307,12 @@ Java_com_luminaauth_NativeBridge_nativeHttpRequest(JNIEnv* env, jclass cls,
                                                   jstring method, jstring url,
                                                   jstring body, jstring referer,
                                                   jstring headers, jint timeoutMs) {
-    const char* cm = env->GetStringUTFChars(method, nullptr);
-    const char* cu = env->GetStringUTFChars(url, nullptr);
-    const char* cb = (body != nullptr) ? env->GetStringUTFChars(body, nullptr) : "";
-    const char* cr = (referer != nullptr) ? env->GetStringUTFChars(referer, nullptr) : "";
-    const char* ch = (headers != nullptr) ? env->GetStringUTFChars(headers, nullptr) : "";
-
-    lumina::HttpResult res = lumina::httpRequest(std::string(cm), std::string(cu),
-                                                 std::string(cb), std::string(cr),
-                                                 std::string(ch), (int)timeoutMs);
-
-    env->ReleaseStringUTFChars(method, cm);
-    env->ReleaseStringUTFChars(url, cu);
-    if (body != nullptr) env->ReleaseStringUTFChars(body, cb);
-    if (referer != nullptr) env->ReleaseStringUTFChars(referer, cr);
-    if (headers != nullptr) env->ReleaseStringUTFChars(headers, ch);
+    lumina::HttpResult res = lumina::httpRequest(jniString(env, method),
+                                                 jniString(env, url),
+                                                 jniString(env, body),
+                                                 jniString(env, referer),
+                                                 jniString(env, headers),
+                                                 (int)timeoutMs);
 
     std::string json = "{\"code\":" + std::to_string(res.code)
                      + ",\"error\":\"" + jsonEscape(res.error) + "\""
@@ -250,20 +320,32 @@ Java_com_luminaauth_NativeBridge_nativeHttpRequest(JNIEnv* env, jclass cls,
     return env->NewStringUTF(json.c_str());
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_luminaauth_NativeBridge_nativeTcpPing(JNIEnv* env, jclass cls,
+                                               jstring host, jint port) {
+    std::string h = jniString(env, host);
+    if (h.empty() || port <= 0 || port > 65535) return JNI_FALSE;
+    return lumina::tcpPing(h, (int)port) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativeResolveHost(JNIEnv* env, jclass cls, jstring host) {
+    std::string h = jniString(env, host);
+    if (h.empty()) return env->NewStringUTF("");
+    std::string ip = lumina::resolveHost(h);
+    return env->NewStringUTF(ip.c_str());
+}
+
 }
 
 namespace lumina {
 
 static std::string jstringToStd(JNIEnv* env, jstring value) {
-    if (value == nullptr) return "";
-    const char* chars = env->GetStringUTFChars(value, nullptr);
-    if (chars == nullptr) return "";
-    std::string out(chars);
-    env->ReleaseStringUTFChars(value, chars);
-    return out;
+    return jniString(env, value);
 }
 
 bool httpsTransportAvailable() {
+    std::lock_guard<std::mutex> lock(g_httpsMutex);
     return g_javaVm != nullptr && g_httpsClass != nullptr && g_httpsMethod != nullptr;
 }
 
@@ -274,15 +356,20 @@ HttpResult httpsRequestViaJava(const std::string& method,
                                const std::string& extraHeaders,
                                int timeoutMs) {
     HttpResult r;
-    if (!httpsTransportAvailable()) {
-        r.error = "https_transport_unavailable";
-        return r;
+    JavaVM* vm = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_httpsMutex);
+        if (g_javaVm == nullptr || g_httpsClass == nullptr || g_httpsMethod == nullptr) {
+            r.error = "https_transport_unavailable";
+            return r;
+        }
+        vm = g_javaVm;
     }
     JNIEnv* env = nullptr;
     bool attached = false;
-    jint state = g_javaVm->GetEnv((void**)&env, JNI_VERSION_1_6);
+    jint state = vm->GetEnv((void**)&env, JNI_VERSION_1_6);
     if (state == JNI_EDETACHED) {
-        if (g_javaVm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
             r.error = "https_jni_attach_failed";
             return r;
         }
@@ -292,12 +379,30 @@ HttpResult httpsRequestViaJava(const std::string& method,
         return r;
     }
 
+    // 在锁内取类对象的本地引用：即使随后另一个线程重新注册 HTTPS 类，
+    // 本地引用也会保持类存活到本次调用结束，methodID 始终有效，避免悬空全局引用。
+    jclass localClass = nullptr;
+    jmethodID methodId = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_httpsMutex);
+        if (g_httpsClass != nullptr && g_httpsMethod != nullptr) {
+            localClass = (jclass)env->NewLocalRef(g_httpsClass);
+            methodId = g_httpsMethod;
+        }
+    }
+    if (localClass == nullptr || methodId == nullptr) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (attached) vm->DetachCurrentThread();
+        r.error = "https_transport_unavailable";
+        return r;
+    }
+
     jstring jm = env->NewStringUTF(method.c_str());
     jstring ju = env->NewStringUTF(url.c_str());
     jstring jb = body.empty() ? nullptr : env->NewStringUTF(body.c_str());
     jstring jr = referer.empty() ? nullptr : env->NewStringUTF(referer.c_str());
     jstring jh = extraHeaders.empty() ? nullptr : env->NewStringUTF(extraHeaders.c_str());
-    auto result = (jstring)env->CallStaticObjectMethod(g_httpsClass, g_httpsMethod,
+    auto result = (jstring)env->CallStaticObjectMethod(localClass, methodId,
                                                        jm, ju, jb, jr, jh, (jint)timeoutMs);
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
@@ -327,7 +432,8 @@ HttpResult httpsRequestViaJava(const std::string& method,
     if (jr != nullptr) env->DeleteLocalRef(jr);
     if (jh != nullptr) env->DeleteLocalRef(jh);
     if (result != nullptr) env->DeleteLocalRef(result);
-    if (attached) g_javaVm->DetachCurrentThread();
+    env->DeleteLocalRef(localClass);
+    if (attached) vm->DetachCurrentThread();
     return r;
 }
 

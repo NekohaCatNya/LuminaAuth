@@ -26,6 +26,12 @@ data class Plugin(
     val timing: TimingDef = TimingDef(),
     val policy: NetworkPolicyDef = NetworkPolicyDef(),
     val detect: DetectDef = DetectDef(),
+    /** 认证方式优先级；旧插件无 auth 段时默认 [http]。 */
+    val auth: AuthConfig = AuthConfig(),
+    /** WebView 兜底配置（fallback.webview）。 */
+    val fallback: FallbackConfig = FallbackConfig(),
+    /** YAML 原文内容哈希，用于 remember_last_success 失效判断。 */
+    val configHash: String = "",
 ) {
     companion object {
         const val FIELD_USERNAME = "username"
@@ -148,4 +154,78 @@ data class CaptureDef(
     val jsonPath: String?,
     val regex: String?,
     val group: Int,
+)
+
+
+/** 认证方式枚举值（YAML auth.order 只允许这三项）。 */
+object AuthMethod {
+    const val HTTP = "http"
+    const val WEBVIEW_HEADLESS = "webview_headless"
+    const val WEBVIEW_ACTIVITY = "webview_activity"
+    val ALL = listOf(HTTP, WEBVIEW_HEADLESS, WEBVIEW_ACTIVITY)
+    fun isWebview(method: String): Boolean =
+        method == WEBVIEW_HEADLESS || method == WEBVIEW_ACTIVITY
+    fun label(method: String): String = when (method) {
+        HTTP -> "HTTP 直连"
+        WEBVIEW_HEADLESS -> "后台 WebView"
+        WEBVIEW_ACTIVITY -> "前台 WebView"
+        else -> method
+    }
+}
+
+data class AuthTimeouts(
+    val httpMs: Int = 10000,
+    val webviewHeadlessMs: Int = 15000,
+    val webviewActivityMs: Int = 30000,
+)
+
+data class AuthConfig(
+    /** 是否在 YAML 里显式写了 auth 段（false 表示旧插件默认 [http]）。 */
+    val present: Boolean = false,
+    val manualRequired: Boolean = false,
+    val order: List<String> = listOf(AuthMethod.HTTP),
+    val continueOnVerifyFailed: Boolean = false,
+    val rememberLastSuccess: Boolean = true,
+    val timeouts: AuthTimeouts = AuthTimeouts(),
+)
+
+data class FallbackConfig(
+    val present: Boolean = false,
+    val webview: WebviewFallbackConfig = WebviewFallbackConfig(),
+)
+
+/** fallback.webview：无窗口 WebView / 透明 Activity 都要用到的共享脚本参数。 */
+data class WebviewFallbackConfig(
+    val enabled: Boolean = false,
+    /** 真正展示登录表单的页面地址；为空时回退到插件的 login.steps[0].url。 */
+    val loginPageUrl: String = "",
+    val allowedHosts: List<String> = emptyList(),
+    val usernameSelector: String = "",
+    val passwordSelector: String = "",
+    val submitSelector: String = "",
+    val waitForSelector: String = "",
+    val iframeSelector: String = "",
+    val extraFields: List<ExtraFieldDef> = emptyList(),
+    val success: WebviewSuccessRule = WebviewSuccessRule(),
+    val fail: WebviewFailRule = WebviewFailRule(),
+    val timeoutMs: Long = 30000L,
+    val retry: Int = 1,
+)
+
+data class ExtraFieldDef(
+    val selector: String,
+    val value: String,
+    val event: String = "change",
+)
+
+data class WebviewSuccessRule(
+    val present: Boolean = false,
+    val urlContains: List<String> = emptyList(),
+    val textContains: List<String> = emptyList(),
+)
+
+data class WebviewFailRule(
+    val present: Boolean = false,
+    val textContains: List<String> = emptyList(),
+    val selectorExists: String = "",
 )

@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import com.luminaauth.abouteffect.LocalEnableBlur
@@ -17,6 +18,7 @@ import com.luminaauth.theme.LuminaAuthTheme
 class AboutActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
             LuminaAuthTheme {
                 com.luminaauth.ui.glass.BarBlurHost(
@@ -56,6 +58,10 @@ class AboutActivity : ComponentActivity() {
                         onOpenUiReference = {
                             // 交给系统原生 Activity 转场，不做自定义动画
                             startActivity(Intent(this@AboutActivity, UiReferenceActivity::class.java))
+                        },
+                        onOpenUpdate = {
+                            // 交给系统原生 Activity 转场，不做自定义动画
+                            startActivity(Intent(this@AboutActivity, UpdateActivity::class.java))
                         },
                         onOpenLink = { url ->
                             if (url.isNotEmpty()) {

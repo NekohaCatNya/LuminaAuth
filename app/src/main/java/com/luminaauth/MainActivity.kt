@@ -18,6 +18,7 @@ import android.content.pm.PackageManager
 import android.app.ActivityManager
 import android.app.NotificationManager
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -149,6 +150,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         AppContext.init(this)
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         // 首次启动先走应用内引导（OOBE）
         if (PrefUtils.isOobePending(this)) {
             if (CrashLog.peek() == null) {
@@ -240,13 +242,9 @@ class MainActivity : ComponentActivity() {
         // 兜底：自动认证已开启但前台服务不在运行时，打开 App 即重新拉起服务
         try {
             if (PrefUtils.isAutoAuthEnabled(this) && !isAutoLoginServiceRunning()) {
-                val intent = Intent(this, AutoLoginService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    ContextCompat.startForegroundService(this, intent)
-                } else {
-                    startService(intent)
+                if (ServiceLaunch.startAutoLogin(this)) {
+                    LogBuffer.add("UI", "launch svc=restart")
                 }
-                LogBuffer.add("UI", "launch svc=restart")
             }
         } catch (e: Exception) {
             LogBuffer.add("UI", "launch svc=restart_fail err=" + e.message)
@@ -564,11 +562,7 @@ fun SchoolAutologinApp() {
 private fun toggleService(context: Context, on: Boolean) {
     val intent = Intent(context, AutoLoginService::class.java)
     if (on) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ContextCompat.startForegroundService(context, intent)
-        } else {
-            context.startService(intent)
-        }
+        ServiceLaunch.startAutoLogin(context)
         LogBuffer.add("UI", "autoauth=on")
     } else {
         context.stopService(intent)

@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.wifi.WifiManager
-import android.os.Build
 
 class AutoLoginReceiver : BroadcastReceiver() {
     companion object {
@@ -18,15 +17,7 @@ class AutoLoginReceiver : BroadcastReceiver() {
         val connectivityChanged = "android.net.conn.CONNECTIVITY_CHANGE" == action
         if (!networkChanged && !suppChanged && !connectivityChanged) return
         if (!PrefUtils.isAutoAuthEnabled(context)) return
-        try {
-            val svc = Intent(context, AutoLoginService::class.java)
-            svc.setAction(ACTION_TRIGGER_CHECK)
-            svc.setPackage(context.packageName)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(svc)
-            } else {
-                context.startService(svc)
-            }
-        } catch (_: Exception) {}
+        // ContextCompat.startForegroundService + ForegroundServiceStartNotAllowedException 降级通知
+        ServiceLaunch.startAutoLogin(context, ACTION_TRIGGER_CHECK)
     }
 }

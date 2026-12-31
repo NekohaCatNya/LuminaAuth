@@ -117,6 +117,61 @@ object PluginLoader {
                     retryDelayMs = o.optLong("retryDelayMs", 5000L),
                 )
             } ?: DetectDef(),
+            auth = p.optJSONObject("auth")?.let { o ->
+                val t = o.optJSONObject("timeouts_ms")
+                AuthConfig(
+                    present = o.optBoolean("present", false),
+                    manualRequired = o.optBoolean("manual_required", false),
+                    order = strings(o.optJSONArray("order")).ifEmpty { listOf(AuthMethod.HTTP) },
+                    continueOnVerifyFailed = o.optBoolean("continue_on_verify_failed", false),
+                    rememberLastSuccess = o.optBoolean("remember_last_success", true),
+                    timeouts = AuthTimeouts(
+                        httpMs = t?.optInt("http", 10000) ?: 10000,
+                        webviewHeadlessMs = t?.optInt("webview_headless", 15000) ?: 15000,
+                        webviewActivityMs = t?.optInt("webview_activity", 30000) ?: 30000,
+                    ),
+                )
+            } ?: AuthConfig(),
+            fallback = p.optJSONObject("fallback")?.let { f ->
+                val w = f.optJSONObject("webview")
+                FallbackConfig(
+                    present = f.optBoolean("present", false),
+                    webview = if (w == null) WebviewFallbackConfig() else WebviewFallbackConfig(
+                        enabled = w.optBoolean("enabled", false),
+                        loginPageUrl = w.optString("login_page_url"),
+                        allowedHosts = strings(w.optJSONArray("allowed_hosts")),
+                        usernameSelector = w.optString("username_selector"),
+                        passwordSelector = w.optString("password_selector"),
+                        submitSelector = w.optString("submit_selector"),
+                        waitForSelector = w.optString("wait_for_selector"),
+                        iframeSelector = w.optString("iframe_selector"),
+                        extraFields = objects(w.optJSONArray("extra_fields")).map { e ->
+                            ExtraFieldDef(
+                                selector = e.optString("selector"),
+                                value = e.optString("value"),
+                                event = e.optString("event", "change").ifBlank { "change" },
+                            )
+                        },
+                        success = w.optJSONObject("success")?.let { r ->
+                            WebviewSuccessRule(
+                                present = r.optBoolean("present", false),
+                                urlContains = strings(r.optJSONArray("url_contains")),
+                                textContains = strings(r.optJSONArray("text_contains")),
+                            )
+                        } ?: WebviewSuccessRule(),
+                        fail = w.optJSONObject("fail")?.let { r ->
+                            WebviewFailRule(
+                                present = r.optBoolean("present", false),
+                                textContains = strings(r.optJSONArray("text_contains")),
+                                selectorExists = r.optString("selector_exists"),
+                            )
+                        } ?: WebviewFailRule(),
+                        timeoutMs = w.optLong("timeout_ms", 30000L),
+                        retry = w.optInt("retry", 1),
+                    ),
+                )
+            } ?: FallbackConfig(),
+            configHash = p.optString("hash"),
         )
     }
 

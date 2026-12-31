@@ -1,14 +1,8 @@
 package com.luminaauth.about
 
 import android.os.Build
-import androidx.activity.compose.BackHandler
-import androidx.navigationevent.NavigationEventInfo
-import androidx.navigationevent.compose.NavigationBackHandler
-import androidx.navigationevent.compose.rememberNavigationEventState
-import java.util.Locale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,12 +10,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsTopHeight
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.add
@@ -49,7 +40,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,10 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.platform.LocalContext
 import com.luminaauth.R
 import com.luminaauth.UpdateChecker
-import java.io.File
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.runtime.getValue
 import androidx.compose.animation.core.animateFloat
@@ -71,11 +59,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -106,8 +92,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
-import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
@@ -123,8 +107,6 @@ import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
 import com.luminaauth.ui.icons.MiuixIcons
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-import com.luminaauth.ui.glass.GlassAlertDialog
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import androidx.compose.ui.graphics.BlendMode as ComposeBlendMode
@@ -150,316 +132,54 @@ fun AboutScreenMiuix(
         }
     }
 
-    val enableBlur = LocalEnableBlur.current
-    // 直接用全局 glass backdrop，圆钮和顶栏共用同一张模糊图
-    val barBlurBackdrop = com.luminaauth.ui.glass.LocalBarBlurBackdrop.current
-    val blurActive = barBlurBackdrop != null
-    val barColor = if (blurActive) {
-        Color.Transparent
-    } else {
-        if (scrollProgress == 1f) colorScheme.surface else Color.Transparent
-    }
-
-    // 更新对话框状态（提升到 Scaffold 层，popupHost 才能弹出来）
-    val context = LocalContext.current
-    val currentVersion = remember {
-        runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName
-        }.getOrNull().orEmpty()
-    }
-    val currentVc = remember {
-        runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
-        }.getOrDefault(0L)
-    }
-    var updateState by remember { mutableStateOf<UpdateUi>(UpdateUi.Checking) }
-    LaunchedEffect(Unit) {
-        val rel = UpdateChecker.checkLatest(context, currentVersion, currentVc)
-        updateState = if (rel != null) UpdateUi.Available(rel) else UpdateUi.UpToDate
-    }
-    var showUpdateDialog by remember { mutableStateOf(false) }
-    var dialogPhase by remember { mutableStateOf(DialogPhase.Loading) }
-    var downloadDone by remember { mutableLongStateOf(0L) }
-    var downloadTotal by remember { mutableLongStateOf(0L) }
-    var downloadSpeed by remember { mutableLongStateOf(0L) }
-    var lastTickTime by remember { mutableLongStateOf(0L) }
-    var lastTickDone by remember { mutableLongStateOf(0L) }
-    var downloadActive by remember { mutableStateOf(false) }
-    var downloadError by remember { mutableStateOf<String?>(null) }
     Box(modifier = Modifier.fillMaxSize()) {
-    Scaffold(
-        topBar = {},
-        popupHost = { top.yukonga.miuix.kmp.utils.MiuixPopupUtils.MiuixPopupHost() },
-        contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
-    ) { innerPadding ->
-        Box(modifier = if (barBlurBackdrop != null) Modifier.layerBackdrop(barBlurBackdrop) else Modifier) {
-            AboutContent(
-                state = state,
-                actions = actions,
-                innerPadding = innerPadding,
-                topAppBarScrollBehavior = topAppBarScrollBehavior,
-                lazyListState = lazyListState,
-                scrollProgress = scrollProgress,
-                onLogoHeightChanged = { logoHeightPx = it },
-                updateState = updateState,
-                showUpdateDialog = showUpdateDialog,
-                onOpenUiReference = actions.onOpenUiReference,
-                onShowUpdateDialog = { show ->
-                    // 下载中再次打开时直接回到进度页，不能重新走“更新说明”重复开下载
-                    if (show && dialogPhase != DialogPhase.Progress) {
-                        dialogPhase = DialogPhase.Loading
-                        downloadError = null
+        Scaffold(
+            topBar = {},
+            popupHost = { top.yukonga.miuix.kmp.utils.MiuixPopupUtils.MiuixPopupHost() },
+            contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
+        ) { innerPadding ->
+            val barBlurBackdrop = com.luminaauth.ui.glass.LocalBarBlurBackdrop.current
+            Box(modifier = if (barBlurBackdrop != null) Modifier.layerBackdrop(barBlurBackdrop) else Modifier) {
+                AboutContent(
+                    state = state,
+                    actions = actions,
+                    innerPadding = innerPadding,
+                    topAppBarScrollBehavior = topAppBarScrollBehavior,
+                    lazyListState = lazyListState,
+                    scrollProgress = scrollProgress,
+                    onLogoHeightChanged = { logoHeightPx = it },
+                    onOpenUiReference = actions.onOpenUiReference,
+                )
+            }
+
+            // —— 官方玻璃顶栏：标题常显（expandable=false 时小标题不折叠）；到顶无模糊、返回钮透明只剩箭头 ——
+            val isScrolled by androidx.compose.runtime.remember {
+                androidx.compose.runtime.derivedStateOf {
+                    lazyListState.firstVisibleItemIndex > 0 || lazyListState.firstVisibleItemScrollOffset > 0
+                }
+            }
+            val titleAlpha by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (isScrolled) 1f else 0f,
+                animationSpec = androidx.compose.animation.core.tween(durationMillis = 220),
+                label = "aboutTitleAlpha",
+            )
+            top.yukonga.miuix.kmp.glass.GlassTopAppBar(
+                title = state.title,
+                titleAlpha = { titleAlpha },
+                expandable = false,
+                isContentScrolled = isScrolled,
+                progressiveBlur = isScrolled,
+                backdrop = if (isScrolled) com.luminaauth.ui.glass.uiGlassBackdrop() else null,
+                bandBrush = androidx.compose.ui.graphics.SolidColor(Color.Transparent),
+                bandOverhang = 0.dp,
+                navigationIcon = {
+                    // 始终是玻璃圆钮，到顶时不再退化成透明箭头
+                    top.yukonga.miuix.kmp.glass.GlassIconButton(onClick = actions.onBack) {
+                        Icon(MiuixIcons.Back, "返回")
                     }
-                    showUpdateDialog = show
                 },
             )
         }
-
-        // —— 官方玻璃顶栏：标题常显（expandable=false 时小标题不折叠）；到顶无模糊、返回钮透明只剩箭头 ——
-        val isScrolled by androidx.compose.runtime.remember {
-            androidx.compose.runtime.derivedStateOf {
-                lazyListState.firstVisibleItemIndex > 0 || lazyListState.firstVisibleItemScrollOffset > 0
-            }
-        }
-        val titleAlpha by androidx.compose.animation.core.animateFloatAsState(
-            targetValue = if (isScrolled) 1f else 0f,
-            animationSpec = androidx.compose.animation.core.tween(durationMillis = 220),
-            label = "aboutTitleAlpha",
-        )
-        top.yukonga.miuix.kmp.glass.GlassTopAppBar(
-            title = state.title,
-            titleAlpha = { titleAlpha },
-            expandable = false,
-            isContentScrolled = isScrolled,
-            progressiveBlur = isScrolled,
-            backdrop = if (isScrolled) com.luminaauth.ui.glass.uiGlassBackdrop() else null,
-            bandBrush = androidx.compose.ui.graphics.SolidColor(Color.Transparent),
-            bandOverhang = 0.dp,
-            navigationIcon = {
-                // 始终是玻璃圆钮，到顶时不再退化成透明箭头
-                top.yukonga.miuix.kmp.glass.GlassIconButton(onClick = {
-                    // 弹窗打开时顶栏返回不能直接 finish，否则也会把 Activity 和弹窗一起拆掉
-                    if (showUpdateDialog) {
-                        if (dialogPhase != DialogPhase.Progress) showUpdateDialog = false
-                    } else {
-                        actions.onBack()
-                    }
-                }) {
-                    Icon(MiuixIcons.Back, "返回")
-                }
-            },
-        )
-
-        // 更新对话框（必须在 Scaffold content lambda 内部，和高级设置页一样）
-        val rel = (updateState as? UpdateUi.Available)?.rel
-        LaunchedEffect(showUpdateDialog) {
-            if (showUpdateDialog && dialogPhase == DialogPhase.Loading) {
-                kotlinx.coroutines.delay(600)
-                dialogPhase = DialogPhase.Notes
-            }
-        }
-
-        // 返回键/侧滑统一走这里：更新说明可以关，更新中只吃事件不退出，避免 Activity 被系统返回杀掉后界面卡死
-        BackHandler(enabled = showUpdateDialog && rel != null) {
-            if (dialogPhase != DialogPhase.Progress) {
-                showUpdateDialog = false
-            }
-        }
-
-        GlassAlertDialog(
-            show = showUpdateDialog && rel != null,
-            title = null,
-            summary = null,
-            // 更新说明：点空白/返回都可关；更新中：全部拦截，只能点左上角向下箭头收起
-            onDismissRequest = {
-                if (dialogPhase != DialogPhase.Progress) {
-                    showUpdateDialog = false
-                }
-            },
-            // 内部动画结束后强制同步外部开关，防止弹窗自己收掉了但 show 还是 true，留下隐形遮罩把页面卡死
-            onDismissFinished = { showUpdateDialog = false },
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // 更新中：在 miuix 自带的返回处理器之后再挂一个高优先级处理器，把侧滑事件吃掉。
-                // 否则 DialogContentLayout 的预测返回会直接把弹窗划出屏幕，但 show 仍为 true，留下隐形遮罩卡死页面。
-                if (dialogPhase == DialogPhase.Progress) {
-                    NavigationBackHandler(
-                        state = rememberNavigationEventState(currentInfo = NavigationEventInfo.None),
-                        isBackEnabled = true,
-                        onBackCompleted = {},
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(40.dp)
-                ) {
-                    // 只有“更新中”才保留左上角按钮；用 Back 箭头旋转成向下指的箭头，不是 ExpandMore
-                    if (dialogPhase == DialogPhase.Progress) {
-                        Icon(
-                            imageVector = MiuixIcons.Back,
-                            contentDescription = "收起更新中",
-                            tint = colorScheme.onSurface,
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .rotate(270f)
-                                .size(40.dp)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) { showUpdateDialog = false }
-                                .padding(9.dp)
-                        )
-                    }
-                    Text(
-                        text = if (dialogPhase == DialogPhase.Progress) "更新中…" else "更新说明",
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .fillMaxWidth()
-                            .padding(horizontal = if (dialogPhase == DialogPhase.Progress) 48.dp else 16.dp),
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colorScheme.onSurface,
-                        textAlign = TextAlign.Center
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Crossfade(
-                    targetState = dialogPhase,
-                    animationSpec = tween(durationMillis = 300),
-                    label = "dialogPhase"
-                ) { phase ->
-                    when (phase) {
-                        DialogPhase.Loading -> Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(120.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            InfiniteProgressIndicator(
-                                modifier = Modifier.size(28.dp),
-                                color = colorScheme.primary
-                            )
-                        }
-                        DialogPhase.Notes -> Column {
-                            val notes = rel?.body.orEmpty().ifBlank { "无更新说明" }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 200.dp)
-                                    .verticalScroll(rememberScrollState())
-                            ) {
-                                Text(
-                                    notes,
-                                    fontSize = 13.sp,
-                                    color = colorScheme.onSurfaceVariantSummary,
-                                    modifier = Modifier.padding(vertical = 4.dp)
-                                )
-                            }
-                            downloadError?.let { msg ->
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    msg,
-                                    fontSize = 12.sp,
-                                    color = colorScheme.error,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            Spacer(Modifier.height(16.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                TextButton(
-                                    text = "取消",
-                                    onClick = { showUpdateDialog = false },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    text = "确定",
-                                    onClick = {
-                                        if (downloadActive) {
-                                            dialogPhase = DialogPhase.Progress
-                                            return@TextButton
-                                        }
-                                        val r = rel ?: return@TextButton
-                                        dialogPhase = DialogPhase.Progress
-                                        downloadError = null
-                                        downloadActive = true
-                                        downloadDone = 0L
-                                        downloadTotal = 0L
-                                        downloadSpeed = 0L
-                                        lastTickTime = System.currentTimeMillis()
-                                        lastTickDone = 0L
-                                        val dest = File(context.externalCacheDir, "update.apk")
-                                        runCatching {
-                                            UpdateChecker.startDownload(
-                                                url = r.apkUrl,
-                                                dest = dest,
-                                                onProgress = { done, total ->
-                                                    val now = System.currentTimeMillis()
-                                                    val dt = now - lastTickTime
-                                                    if (dt >= 500) {
-                                                        downloadSpeed = (done - lastTickDone) * 1000L / dt
-                                                        lastTickTime = now
-                                                        lastTickDone = done
-                                                    }
-                                                    downloadDone = done
-                                                    downloadTotal = total
-                                                },
-                                                onDone = { f ->
-                                                    // 下载完成先收掉进度弹窗，否则安装器返回后会停在 100% 的“更新中”
-                                                    downloadActive = false
-                                                    dialogPhase = DialogPhase.Notes
-                                                    showUpdateDialog = false
-                                                    // 用 Application Context：收起弹窗后离开关于页，下载完成仍能拉起安装器
-                                                    UpdateChecker.install(context.applicationContext, f)
-                                                },
-                                                onError = {
-                                                    downloadActive = false
-                                                    downloadError = "下载失败，请检查网络后重试"
-                                                    dialogPhase = DialogPhase.Notes
-                                                },
-                                            )
-                                        }.onFailure {
-                                            downloadActive = false
-                                            downloadError = "下载启动失败，请检查网络后重试"
-                                            dialogPhase = DialogPhase.Notes
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                        DialogPhase.Progress -> Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.Start
-                        ) {
-                            val pct = if (downloadTotal > 0) (downloadDone * 100 / downloadTotal).toInt() else 0
-                            LinearProgressIndicator(
-                                progress = if (downloadTotal > 0) downloadDone.toFloat() / downloadTotal else 0f,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            val speedStr = if (downloadSpeed >= 1024 * 1024) {
-                                String.format(Locale.US, "%.1f MB/s", downloadSpeed / (1024.0 * 1024.0))
-                            } else if (downloadSpeed >= 1024) {
-                                String.format(Locale.US, "%.0f KB/s", downloadSpeed / 1024.0)
-                            } else {
-                                "$downloadSpeed B/s"
-                            }
-                            Text(
-                                "$speedStr · $pct% · ${formatBytes(downloadDone)}/${formatBytes(downloadTotal)}",
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 8.dp),
-                                fontSize = 13.sp,
-                                color = colorScheme.onSurfaceVariantSummary,
-                                textAlign = TextAlign.End
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     }
 }
 
@@ -472,10 +192,7 @@ private fun AboutContent(
     lazyListState: LazyListState,
     scrollProgress: Float,
     onLogoHeightChanged: (Int) -> Unit,
-    updateState: UpdateUi,
-    showUpdateDialog: Boolean,
     onOpenUiReference: () -> Unit,
-    onShowUpdateDialog: (Boolean) -> Unit,
 ) {
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
@@ -903,6 +620,7 @@ private fun AboutContent(
 
                     Spacer(Modifier.height(12.dp))
 
+                    // 更新入口：具体页面布局后续在 UpdateActivity 内调整
                     Card(
                         modifier = Modifier
                             .padding(horizontal = 12.dp)
@@ -926,43 +644,13 @@ private fun AboutContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(56.dp)
+                                .clickable { actions.onOpenUpdate() }
                                 .padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("检查更新", fontSize = 15.sp, color = colorScheme.onSurface)
                             Spacer(Modifier.weight(1f))
-                            Crossfade(
-                                targetState = updateState,
-                                modifier = Modifier.size(width = 88.dp, height = 32.dp),
-                                label = "updateState",
-                                animationSpec = tween(durationMillis = 400)
-                            ) { st ->
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    when (st) {
-                                        is UpdateUi.Checking -> InfiniteProgressIndicator(
-                                            modifier = Modifier.size(20.dp),
-                                            color = colorScheme.primary
-                                        )
-                                        is UpdateUi.UpToDate -> UpdateActionButton(
-                                            text = "无更新",
-                                            accent = colorScheme.onSurfaceVariantSummary,
-                                            enabled = false,
-                                            onClick = {}
-                                        )
-                                        is UpdateUi.Available -> UpdateActionButton(
-                                            text = "更新",
-                                            accent = Color(0xFF4CAF50),
-                                            enabled = true,
-                                            onClick = { onShowUpdateDialog(true) }
-                                        )
-                                        is UpdateUi.Downloading -> Unit
-                                        is UpdateUi.Installing -> Unit
-                                    }
-                                }
-                            }
+                            Text("›", fontSize = 20.sp, color = colorScheme.onSurfaceVariantSummary)
                         }
                     }
 
@@ -978,49 +666,3 @@ private fun AboutContent(
     }
 }
 
-// 检查更新的 UI 状态
-private sealed interface UpdateUi {
-    data object Checking : UpdateUi
-    data object UpToDate : UpdateUi
-    data class Available(val rel: UpdateChecker.Release) : UpdateUi
-    data class Downloading(val rel: UpdateChecker.Release, val done: Long, val total: Long) : UpdateUi
-    data object Installing : UpdateUi
-}
-
-private enum class DialogPhase { Loading, Notes, Progress }
-
-/** 下载大小换算：B / KB / MB / GB，二进制单位，保留合适精度。 */
-private fun formatBytes(bytes: Long): String {
-    if (bytes < 1024) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb)
-    val gb = mb / 1024.0
-    return String.format(Locale.US, "%.2f GB", gb)
-}
-
-/** 与设置页「去开启 / 已开启」按钮一致：自动高、14/7dp 内边距、12dp 圆角、12% 同色底、13sp 中等字重 */
-@Composable
-private fun UpdateActionButton(
-    text: String,
-    accent: Color,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(accent.copy(alpha = if (enabled) 0.12f else 0.06f))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text,
-            color = accent.copy(alpha = if (enabled) 1f else 0.55f),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium
-        )
-    }
-}

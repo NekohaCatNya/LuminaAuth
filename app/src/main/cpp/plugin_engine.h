@@ -15,4 +15,7 @@ std::string pluginLoadJson(const std::string& yaml,
 std::string pluginCheckJson(const std::string& pluginId, const std::string& stateJson);
 std::string pluginLoginJson(const std::string& pluginId, const std::string& stateJson);
 
+// 运行时取插件的 auth / fallback 配置（含插件内容 hash），返回 JSON。
+std::string pluginAuthConfigJson(const std::string& pluginId);
+
 } // namespace lumina

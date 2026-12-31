@@ -16,6 +16,7 @@ data class AboutScreenActions(
     val onBack: () -> Unit,
     val onOpenLink: (String) -> Unit,
     val onOpenUiReference: () -> Unit = {},
+    val onOpenUpdate: () -> Unit = {},
 )
 
 @Immutable

@@ -7,8 +7,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- 安卓 10+ 读取当前 WiFi 名称（SSID）必需定位权限 -->
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
     <!-- 安卓 13+ 扫描 WiFi 列表（getScanResults）必需；不加 neverForLocation，避免扫描结果被系统过滤 -->
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
     <!-- 后台读 SSID：部分 ROM 在应用退到后台后会隐藏 WiFi 名称 -->
@@ -47,6 +47,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".AboutActivity" android:exported="false" android:label="关于" />
+        <activity android:name=".UpdateActivity" android:exported="false" android:label="检查更新" />
         <activity android:name=".AdvancedSettingsActivity" android:exported="false" android:label="高级设置" />
         <activity android:name=".UiReferenceActivity" android:exported="false" android:label="参考项目" />
         <activity android:name=".theme.ThemeSettingsActivity" android:exported="false" android:label="主题与配色" />
@@ -96,6 +97,31 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <!-- WebView 兜底（A：无窗口 Service；C：透明 Activity），独立 :webview 进程，不常驻 -->
+        <service
+            android:name=".fallback.WebViewWorkerService"
+            android:exported="false"
+            android:process=":webview" />
+        <activity
+            android:name=".fallback.WebViewFallbackActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:process=":webview"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Lumina.Transparent" />
+
+        <!-- WebView 兜底请求/结果/状态桥：只在 :autologin 进程持有密码等运行时参数 -->
+        <provider
+            android:name=".fallback.FallbackProvider"
+            android:authorities="${applicationId}.fallback"
+            android:exported="false"
+            android:process=":autologin" />
+        <receiver
+            android:name=".fallback.FallbackDismissReceiver"
+            android:exported="false"
+            android:process=":autologin" />
+
         <!-- 跨进程桥：日志与认证会话都由 :autologin 进程持有，界面进程通过 call() 按需拉取 -->
         <provider
             android:name=".bridge.LuminaLogProvider"

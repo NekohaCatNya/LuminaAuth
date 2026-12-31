@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import com.luminaauth.NetworkChannel
 import com.luminaauth.PrefUtils
+import com.luminaauth.plugin.AuthMethod
 import com.luminaauth.plugin.IspDef
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -54,6 +55,8 @@ internal object PortalAutoDetector {
         val ispInUsername: Boolean = false,
         /** 运营商识别来源：SSID / 门户页 / 账号后缀。 */
         val ispSource: String = "",
+        /** 生成器启发式给出的认证方式优先级建议（auth.order / manual_required / 不支持标记）。 */
+        val authHint: HarPluginGenerator.AuthHint? = null,
     )
 
     private data class Fetch(
@@ -72,9 +75,19 @@ internal object PortalAutoDetector {
     )
 
     private data class RawInput(
+        /** 表单字段 name；没有 name 时回退 id（仅用于选择器/打分，不参与 HTTP 表单编码）。 */
         val name: String,
         val value: String,
         val type: String,
+        val hasName: Boolean = true,
+        val id: String = "",
+    )
+
+    private data class IframeLogin(
+        val selector: String,
+        val url: String,
+        val html: String,
+        val form: Form,
     )
 
     private data class Probe(
@@ -192,6 +205,10 @@ internal object PortalAutoDetector {
             return makeDiscovery(
                 ssid, direct, probe, url, listOf("手动接口地址"), manual = true,
                 isps = isp.isps, ispInUsername = isp.inUsername, ispSource = isp.source,
+                authHintOverride = HarPluginGenerator.AuthHint(
+                    order = listOf(AuthMethod.HTTP),
+                    note = "手动填写的登录接口：仅 HTTP，不生成 WebView 兜底",
+                ),
             )
         }
 
@@ -233,42 +250,175 @@ internal object PortalAutoDetector {
                 }
             }
         }
-        val form = forms.filter { it.hasPassword() }.maxByOrNull { formScore(it) }
-            ?: vendorLogin(currentPage, ssid, context, probe, manual)?.let { return it }
-            ?: throw DiscoveryException(
-                "页面里没有找到带密码框的登录表单。这个门户可能是 JS 加密登录；" +
-                    "可以展开「手动填写登录地址」粘贴完整登录接口，账号密码用 \${username} / \${password} 占位"
+        var iframe: IframeLogin? = null
+        var form = forms.filter { it.hasPassword() }.maxByOrNull { formScore(it) }
+        if (form == null) {
+            iframe = findIframeLogin(currentPage)
+            if (iframe != null) form = iframe.form
+        }
+        val iframeHosts = iframe?.let { listOfNotNull(hostOfUrl(it.url)) }.orEmpty()
+        val iframeSelector = iframe?.selector.orEmpty()
+        if (form == null) {
+            val vendorFound = vendorLogin(currentPage, ssid, context, probe, manual)
+            if (vendorFound != null) return vendorFound
+            // JS/SPA 空容器（如 Vue/React 挂载前只有 <div id="app"></div>）：
+            // HTML 里根本没有 <form>，但仍可生成仅 WebView 的插件，由真实浏览器执行 JS 后填表提交。
+            if (!SPA_RE.containsMatchIn(currentPage.body)) {
+                throw DiscoveryException(
+                    "页面里没有找到带密码框的登录表单。这个门户可能是 JS 加密登录；" +
+                        "可以展开「手动填写登录地址」粘贴完整登录接口，账号密码用 \${username} / \${password} 占位"
+                )
+            }
+            val spaLogin = buildSpaPlaceholderRequest(currentPage.url)
+            if (spaLogin == null) {
+                throw DiscoveryException(
+                    "页面是 JS/SPA 页面，但登录页地址不是合法的 HTTP(S) 地址，无法生成 WebView 插件"
+                )
+            }
+            val p = pickProbe(probe, context)
+            val hint = buildWebviewOnlyHint(
+                currentPage, null, currentPage.body, "",
+                emptyList(),
+                "检测到 JS/SPA 空容器：仅使用 WebView 渲染页面并提交（选择器为通用默认值，可在 YAML 中调整）",
             )
+            return makeDiscovery(
+                ssid, spaLogin, p, currentPage.url,
+                listOf("检测到 JS/SPA 空容器，登录表单由页面脚本异步渲染"),
+                manual, pageBody = currentPage.body, authHintOverride = hint,
+            )
+        }
+
+        val loginForm: Form = form
+        val combinedBody = if (iframe != null) currentPage.body + "\n" + iframe.html else currentPage.body
+        val notes = ArrayList<String>()
+        if (iframe != null) notes += "已识别 iframe 内的登录表单"
 
         // ePortal/DrCOM 的表单经常是 JS 提交或字段名与真实接口不一致，看到 eportal 特征时优先按厂商接口还原。
-        if (form.hasPassword()) {
+        if (loginForm.hasPassword()) {
             vendorLogin(currentPage, ssid, context, probe, manual)?.let { return it }
         }
 
-        val request = runCatching { buildFormRequest(form) }.getOrNull()
+        val request = runCatching { buildFormRequest(loginForm) }.getOrNull()
         if (request == null ||
             request.bestUsernameKey.isBlank() || request.bestPasswordKey.isBlank()
         ) {
-            // 表单 action 可能是 javascript: 提交，或字段名完全不像账号密码；再试一次 ePortal 兜底。
+            // 表单无法直接还原为 HTTP 请求（JS 提交、字段无 name/使用 id 等）：
+            // 不再直接报错，生成仅 WebView 的占位插件交给真实页面脚本提交。
             vendorLogin(currentPage, ssid, context, probe, manual)?.let { return it }
-            throw DiscoveryException(
-                "找到登录表单，但没法把它还原成 HTTP 请求（可能是 JS 提交或字段名太特殊）；" +
-                    "请展开「手动填写登录地址」粘贴完整登录接口"
+            val placeholder = runCatching { buildSpaPlaceholderRequest(currentPage.url) }.getOrNull()
+                ?: throw DiscoveryException(
+                    "找到登录表单，但没法把它还原成 HTTP 请求（可能是 JS 提交或字段名太特殊）；" +
+                        "请展开「手动填写登录地址」粘贴完整登录接口"
+                )
+            val p = pickProbe(probe, context)
+            val hint = buildWebviewOnlyHint(
+                currentPage, loginForm, combinedBody, iframeSelector, iframeHosts,
+                "登录表单无法直接还原为 HTTP 请求（可能是 JS 提交/字段无 name）：仅使用 WebView 渲染并提交",
+            )
+            return makeDiscovery(
+                ssid, placeholder, p, currentPage.url,
+                notes + "表单无法直接还原为 HTTP 请求，已生成仅 WebView 插件",
+                manual, pageBody = currentPage.body, form = loginForm,
+                authHintOverride = hint, iframeSelector = iframeSelector,
+                extraBody = iframe?.html.orEmpty(), extraHosts = iframeHosts,
             )
         }
-        val notes = ArrayList<String>()
-        notes += "已识别 ${form.method} 登录表单"
-        if (form.action.isBlank()) notes += "表单没有 action，按当前页面提交"
-        if (form.inputs.any { it.type.equals("hidden", true) && it.value.isNotBlank() }) notes += "已保留隐藏参数"
-        val p = probe?.takeIf { isPublicProbe(it.url) }
-            ?: bestProbe(context)
-            ?: fallbackProbe(context)
-        val isp = detectIsps(ssid, currentPage.body, request)
+        notes += "已识别 ${loginForm.method} 登录表单"
+        if (loginForm.action.isBlank()) notes += "表单没有 action，按当前页面提交"
+        if (loginForm.inputs.any { it.type.equals("hidden", true) && it.value.isNotBlank() }) notes += "已保留隐藏参数"
+        val p = pickProbe(probe, context)
+        val isp = detectIsps(ssid, combinedBody, request)
         return makeDiscovery(
             ssid, request, p, currentPage.url, notes, manual,
             isps = isp.isps, ispInUsername = isp.inUsername, ispSource = isp.source,
+            pageBody = currentPage.body, form = loginForm,
+            iframeSelector = iframeSelector, extraBody = iframe?.html.orEmpty(), extraHosts = iframeHosts,
         )
     }
+
+    private fun pickProbe(probe: Fetch?, context: Context): Fetch? =
+        probe?.takeIf { isPublicProbe(it.url) }
+            ?: bestProbe(context)
+            ?: fallbackProbe(context)
+
+    private fun hostOfUrl(url: String): String? =
+        runCatching { URI(url).host }.getOrNull()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+
+    private fun buildWebviewOnlyHint(
+        page: Fetch,
+        form: Form?,
+        body: String,
+        iframeSelector: String,
+        extraHosts: List<String>,
+        note: String,
+    ): HarPluginGenerator.AuthHint {
+        val baseUrl = form?.pageUrl?.takeIf { it.isNotBlank() } ?: page.url
+        val actionHost = form?.action?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { resolve(baseUrl, it) }.getOrNull() }
+            ?.let { hostOfUrl(it) }
+        val hosts = (listOfNotNull(hostOfUrl(page.url), actionHost) + extraHosts)
+            .distinct()
+        val webview = HarPluginGenerator.WebviewGenSpec(
+            loginPageUrl = page.url,
+            allowedHosts = hosts,
+            usernameSelector = form?.let { pickUsernameSelector(it) }.orEmpty().ifBlank { DEFAULT_USER_SELECTOR },
+            passwordSelector = form?.let { pickPasswordSelector(it) }.orEmpty().ifBlank { DEFAULT_PASSWORD_SELECTOR },
+            submitSelector = "button[type='submit'], input[type='submit']",
+            iframeSelector = iframeSelector,
+        )
+        val captcha = form?.inputs?.any { isCaptchaField(it.name) } == true ||
+            CAPTCHA_RE.containsMatchIn(body)
+        return if (captcha) {
+            HarPluginGenerator.AuthHint(
+                order = listOf(AuthMethod.WEBVIEW_ACTIVITY),
+                manualRequired = true,
+                note = "检测到验证码/滑块：仅前台 WebView，手动完成验证",
+                webview = webview,
+            )
+        } else {
+            HarPluginGenerator.AuthHint(
+                order = listOf(AuthMethod.WEBVIEW_HEADLESS, AuthMethod.WEBVIEW_ACTIVITY),
+                note = note,
+                webview = webview,
+            )
+        }
+    }
+
+    private fun findIframeLogin(page: Fetch): IframeLogin? {
+        val html = page.body.take(512 * 1024)
+        val re = Regex("""(?is)<iframe\b([^>]*)>""")
+        var tried = 0
+        for (m in re.findAll(html)) {
+            if (tried >= 4) break
+            val a = attrs(m.groupValues[1])
+            val rawAttr = a["src"].orEmpty().ifBlank { a["data-src"].orEmpty() }.trim()
+            if (rawAttr.isBlank() || rawAttr.startsWith("javascript:", true) ||
+                rawAttr.startsWith("about:", true) || rawAttr.startsWith("data:", true)
+            ) continue
+            tried++
+            val decoded = htmlDecode(rawAttr)
+            val abs = runCatching { resolve(page.url, decoded) }.getOrNull() ?: continue
+            val fetched = runCatching { getFollowing(abs, 5000) }.getOrNull() ?: continue
+            if (fetched.body.isBlank()) continue
+            val fform = parseForms(fetched.body, fetched.url)
+                .filter { it.hasPassword() }
+                .maxByOrNull { formScore(it) }
+            val isLoginLike = Regex("""(?i)(login|auth|sso|cas|passport|oauth|signin|认证|登录)""").containsMatchIn(decoded)
+            val chosen = fform ?: if (SPA_RE.containsMatchIn(fetched.body) && isLoginLike) {
+                // 跨域/同源 iframe 本身也是 SPA 壳页：仍然生成 iframe WebView 方案，
+                // 注入阶段会读取 iframe.src 后改为顶层加载其真实登录页。
+                Form(action = "", method = "GET", inputs = emptyList(), pageUrl = fetched.url)
+            } else null
+            if (chosen == null) continue
+            val attrName = if (a["src"].orEmpty().isNotBlank()) "src" else "data-src"
+            val selector = "iframe[$attrName=${cssAttrQuote(decoded)}]"
+            return IframeLogin(selector, fetched.url, fetched.body, chosen)
+        }
+        return null
+    }
+
+    private fun cssAttrQuote(value: String): String =
+        "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
     private fun makeDiscovery(
         ssid: String,
@@ -280,6 +430,13 @@ internal object PortalAutoDetector {
         isps: List<IspDef> = emptyList(),
         ispInUsername: Boolean = false,
         ispSource: String = "",
+        pageBody: String = "",
+        form: Form? = null,
+        vendor: Boolean = false,
+        authHintOverride: HarPluginGenerator.AuthHint? = null,
+        iframeSelector: String = "",
+        extraBody: String = "",
+        extraHosts: List<String> = emptyList(),
     ): Discovery {
         if (probe == null) {
             throw DiscoveryException("没有拿到可用于在线判定的探测请求；请保持未认证状态后重试")
@@ -316,11 +473,209 @@ internal object PortalAutoDetector {
             isps = isps,
             ispInUsername = ispInUsername,
             ispSource = ispSource,
+            authHint = authHintOverride ?: classifyAuthHint(
+                if (extraBody.isNotBlank()) pageBody + "\n" + extraBody else pageBody,
+                form, login.url, portalUrl, vendor, iframeSelector, extraHosts,
+            ),
+        )
+    }
+
+    // ---------------------------------------------------------------------
+    // 插件生成器启发式：只基于已 GET 到的页面 HTML / 表单做静态判断，不启动 WebView
+    // ---------------------------------------------------------------------
+
+    private fun classifyAuthHint(
+        pageBody: String,
+        form: Form?,
+        loginUrl: String,
+        portalUrl: String,
+        vendor: Boolean,
+        iframeSelector: String = "",
+        extraHosts: List<String> = emptyList(),
+    ): HarPluginGenerator.AuthHint {
+        val host = runCatching { URI(loginUrl).host }.getOrNull().orEmpty().lowercase(Locale.ROOT)
+        val pageHost = runCatching { URI(portalUrl).host }.getOrNull().orEmpty().lowercase(Locale.ROOT)
+        val allowedHosts = (listOf(host, pageHost) + extraHosts).filter { it.isNotBlank() }.distinct()
+        val usernameSel = form?.let { pickUsernameSelector(it) }.orEmpty().ifBlank { DEFAULT_USER_SELECTOR }
+        val passwordSel = form?.let { pickPasswordSelector(it) }.orEmpty().ifBlank { DEFAULT_PASSWORD_SELECTOR }
+        val webview = HarPluginGenerator.WebviewGenSpec(
+            loginPageUrl = portalUrl,
+            allowedHosts = allowedHosts,
+            usernameSelector = usernameSel,
+            passwordSelector = passwordSel,
+            submitSelector = "button[type='submit'], input[type='submit']",
+            iframeSelector = iframeSelector,
+        )
+        // 1) 验证码 / 滑块：仍先尝试已解析出的 POST/GET 请求，失败后转前台 WebView 手动完成验证
+        val captcha = CAPTCHA_RE.containsMatchIn(pageBody) || form?.inputs?.any { isCaptchaField(it.name) } == true
+        if (captcha) {
+            val order = if (form != null) {
+                listOf(AuthMethod.HTTP, AuthMethod.WEBVIEW_ACTIVITY)
+            } else {
+                listOf(AuthMethod.WEBVIEW_ACTIVITY)
+            }
+            return HarPluginGenerator.AuthHint(
+                order = order,
+                manualRequired = true,
+                note = if (form != null) {
+                    "检测到验证码/滑块：先尝试 HTTP，失败后转前台 WebView 手动完成验证"
+                } else {
+                    "检测到验证码/滑块：仅前台 WebView，手动完成验证"
+                },
+                webview = webview,
+            )
+        }
+        // 2) 已还原的厂商接口（ePortal/DrCOM）：HTTP 端点可信，平台表单 JS 只做兜底
+        if (vendor) {
+            return HarPluginGenerator.AuthHint(
+                order = listOf(AuthMethod.HTTP, AuthMethod.WEBVIEW_HEADLESS, AuthMethod.WEBVIEW_ACTIVITY),
+                note = "已还原厂商登录接口：HTTP 优先，WebView 兜底",
+                webview = webview,
+            )
+        }
+        if (form == null) {
+            // 3) 探测不到可解析表单 / 依赖外部 App：不生成 auth.order，标 unsupported
+            return HarPluginGenerator.AuthHint(
+                order = null,
+                unsupported = true,
+                note = "未探测到可自动解析的登录表单：不生成 auth.order（unsupported）",
+                webview = webview,
+            )
+        }
+        val jsToken = JS_TOKEN_RE.containsMatchIn(pageBody)
+        val spa = SPA_RE.containsMatchIn(pageBody)
+        val jsAction = form.action.startsWith("javascript", true) || FORM_ONSUBMIT_RE.containsMatchIn(pageBody)
+        val emptyHiddenToken = form.inputs.any {
+            it.type.equals("hidden", true) && it.value.isBlank() &&
+                HIDDEN_TOKEN_NAME_RE.containsMatchIn(it.name)
+        }
+        val hasPasswordInput = form.inputs.any { it.type.equals("password", true) }
+        val jsHeavy = jsToken || spa || jsAction || emptyHiddenToken || !hasPasswordInput
+        // 4) 只要表单能还原成 POST/GET 请求，就统一先尝试 HTTP；依赖 JS token / 加密 / JS 提交时失败再转 WebView
+        return if (jsHeavy) {
+            HarPluginGenerator.AuthHint(
+                order = listOf(AuthMethod.HTTP, AuthMethod.WEBVIEW_HEADLESS, AuthMethod.WEBVIEW_ACTIVITY),
+                note = "登录依赖 JS 计算：先尝试 POST/GET 的 HTTP 请求，失败后转 WebView 兜底",
+                webview = webview,
+            )
+        } else {
+            HarPluginGenerator.AuthHint(
+                order = listOf(AuthMethod.HTTP, AuthMethod.WEBVIEW_HEADLESS, AuthMethod.WEBVIEW_ACTIVITY),
+                note = "表单可直接解析：先尝试 POST/GET 的 HTTP 请求，失败后转 WebView 兜底",
+                webview = webview,
+            )
+        }
+    }
+
+    private fun cssNameSelector(name: String): String? {
+        val n = name.trim()
+        if (n.isEmpty()) return null
+        val escaped = n.replace("\\", "\\\\").replace("'", "\\'")
+        return "input[name='$escaped']"
+    }
+
+    private fun inputSelectorOf(input: RawInput): String? {
+        if (input.hasName && input.name.isNotBlank()) return cssNameSelector(input.name)
+        if (input.id.isNotBlank()) return "input[id=${cssAttrQuote(input.id)}]"
+        return null
+    }
+
+    private fun pickUsernameSelector(form: Form): String {
+        val skip = setOf("hidden", "password", "submit", "button", "checkbox", "radio", "file", "image", "reset")
+        val candidates = form.inputs.filter {
+            it.type.lowercase(Locale.ROOT) !in skip &&
+                (it.hasName && it.name.isNotBlank() || it.id.isNotBlank())
+        }
+        val preferred = candidates.firstOrNull { USER_NAME_RE.containsMatchIn(it.name) }
+            ?: candidates.firstOrNull { it.type.lowercase(Locale.ROOT) in setOf("text", "tel", "email", "number", "") }
+        return preferred?.let { inputSelectorOf(it) } ?: DEFAULT_USER_SELECTOR
+    }
+
+    private fun pickPasswordSelector(form: Form): String {
+        val pass = form.inputs.firstOrNull { it.type.equals("password", true) }
+        return pass?.let { inputSelectorOf(it) } ?: DEFAULT_PASSWORD_SELECTOR
+    }
+
+    private fun isCaptchaField(name: String): Boolean {
+        val n = name.lowercase(Locale.ROOT)
+        return n.contains("captcha") || n.contains("verifycode") || n.contains("vcode") ||
+            n.contains("checkcode") || n.contains("validatecode") || n.contains("authcode") ||
+            n.contains("securitycode") || n.contains("验证码")
+    }
+
+    private const val DEFAULT_USER_SELECTOR =
+        "input[autocomplete='username'], input[name*='user'], input[name*='account'], input[name*='uname'], " +
+            "input[type='email'], input[type='tel'], input[type='text'], input:not([type]), " +
+            "input[placeholder*='账号'], input[placeholder*='用户'], input[placeholder*='学号'], input[placeholder*='手机']"
+    private const val DEFAULT_PASSWORD_SELECTOR =
+        "input[type='password'], input[autocomplete='current-password'], input[name*='pass'], input[name*='pwd']"
+
+    // 仅匹配真正像验证码控件/字段的标记，避免整页 JS 源码里出现 captcha 字样就误判。
+    private val CAPTCHA_RE = Regex("""(?i)<[^>]+(?:class|id|name|src|placeholder|alt|data-[a-z-]+)\s*=\s*["'][^"']*(?:captcha|geetest|nc_wrapper|nc-container|slider-verify|verify[-_]?code|vcode|checkcode|validcode|验证码|滑块|yidun|hcaptcha|turnstile|recaptcha)[^"']*["'][^>]*>""")
+    private val JS_TOKEN_RE = Regex("""(?i)(jsencrypt|encrypt\s*\(|encryptpassword|publickey|setpublickey|sm2|sm4|crypto-js|cryptojs|md5\s*\(|sha1\s*\(|sha256\s*\(|eval\(function|\bsign\s*\()""")
+    private val SPA_RE = Regex("""(?i)(<div[^>]+id=["'](?:app|root|__next|__nuxt)["'][^>]*>|<app-root\b|<[^>]+data-v-app\b|__next_data__|__nuxt__|data-reactroot|data-v-[0-9a-f]{6,}|<script[^>]+type=["']module["']|new\s+Vue\s*\(|createApp\s*\(|ReactDOM\.|hydrateRoot\s*\(|ng-version\s*=)""")
+    private val FORM_ONSUBMIT_RE = Regex("""(?i)<form[^>]+onsubmit\s*=""")
+    private val HIDDEN_TOKEN_NAME_RE = Regex("""(?i)(token|csrf|nonce|sign|salt|public.?key|rand|timestamp)""")
+    private val USER_NAME_RE = Regex("""(?i)(user|account|login|uname|name|uid|student|sno|xh|jobnum|id)""")
+
+    /**
+     * SPA 空容器专用的登录占位请求：仅用于满足插件 schema 的 login.steps 非空要求，
+     * 实际认证走 WebView（auth.order 不含 http），不会真的把账号密码 POST 到页面地址。
+     */
+    private fun buildSpaPlaceholderRequest(pageUrl: String): HarPluginGenerator.HarRequest? {
+        val clean = pageUrl.substringBefore('#')
+        val uri = runCatching { URI(clean) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("http", true) && !uri.scheme.equals("https", true)) return null
+        if (uri.host.isNullOrBlank()) return null
+        val pairs = listOf(
+            HarPluginGenerator.RawPair("username", "", usernameScore = 98, passwordScore = 0),
+            HarPluginGenerator.RawPair("password", "", usernameScore = 0, passwordScore = 98),
+        )
+        return HarPluginGenerator.HarRequest(
+            index = 0,
+            method = "POST",
+            url = clean,
+            scheme = uri.scheme.orEmpty().lowercase(Locale.ROOT),
+            host = uri.host.orEmpty(),
+            port = effectivePort(uri),
+            authority = authorityOf(uri),
+            path = uri.rawPath.ifBlank { "/" },
+            query = parseQuery(uri.rawQuery.orEmpty()),
+            headers = listOf(
+                "Referer" to clean.substringBefore('?'),
+                "Origin" to originOf(clean),
+                "Accept" to "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+                "Content-Type" to "application/x-www-form-urlencoded",
+            ),
+            bodyKind = HarPluginGenerator.BodyKind.FORM,
+            formBody = pairs,
+            jsonBody = null,
+            rawBody = null,
+            status = 0,
+            responseMime = "",
+            responseText = null,
+            fields = pairs + parseQuery(uri.rawQuery.orEmpty()),
+            bestUsernameKey = "username",
+            bestPasswordKey = "password",
+            loginScore = 100,
+            checkScore = 0,
+            successKeyword = "",
+            onlineKeyword = "",
+            offlineKeyword = "",
         )
     }
 
     private fun buildFormRequest(form: Form): HarPluginGenerator.HarRequest {
-        val action = resolve(form.pageUrl, form.action)
+        val rawAction = form.action.trim()
+        // JS 提交表单（action="javascript:..." / "#"）按当前页面地址建 HTTP 兜底请求；
+        // 实际提交由 WebView 兜底执行，页面地址由 fallback.webview.login_page_url 显式指定。
+        val action = if (rawAction.isEmpty() || rawAction.startsWith("#") ||
+            rawAction.startsWith("javascript", ignoreCase = true)
+        ) {
+            form.pageUrl
+        } else {
+            resolve(form.pageUrl, rawAction)
+        }
         val uri = runCatching { URI(action) }.getOrElse { throw DiscoveryException("登录表单 action 不是合法 URL") }
         if (!uri.scheme.equals("http", true) && !uri.scheme.equals("https", true)) {
             throw DiscoveryException("登录表单 action 不是 HTTP(S) 地址，可能是 JavaScript 提交")
@@ -334,7 +689,7 @@ internal object PortalAutoDetector {
         if (form.method.equals("POST", true)) {
             query.addAll(actionQuery)
             form.inputs.forEach { input ->
-                if (input.name.isBlank()) return@forEach
+                if (!input.hasName || input.name.isBlank()) return@forEach
                 body.add(scoredPair(input.name, encodeQueryValue(input.value), input.type))
             }
             pairs.addAll(query)
@@ -342,7 +697,7 @@ internal object PortalAutoDetector {
         } else {
             query.addAll(actionQuery)
             form.inputs.forEach { input ->
-                if (input.name.isBlank()) return@forEach
+                if (!input.hasName || input.name.isBlank()) return@forEach
                 query.add(scoredPair(input.name, encodeQueryValue(input.value), input.type))
             }
             pairs.addAll(query)
@@ -389,15 +744,7 @@ internal object PortalAutoDetector {
             onlineKeyword = "",
             offlineKeyword = "",
             captchaValue = form.inputs.firstOrNull {
-                !it.type.equals("hidden", true) && (
-                    it.name.contains("captcha", true) ||
-                        it.name.contains("verifycode", true) ||
-                        it.name.contains("vcode", true) ||
-                        it.name.contains("checkcode", true) ||
-                        it.name.contains("validatecode", true) ||
-                        it.name.contains("authcode", true) ||
-                        it.name.contains("securitycode", true)
-                    )
+                it.hasName && !it.type.equals("hidden", true) && isCaptchaField(it.name)
             }?.name.orEmpty(),
         )
     }
@@ -511,6 +858,8 @@ internal object PortalAutoDetector {
             isps = isp.isps,
             ispInUsername = isp.inUsername,
             ispSource = isp.source,
+            pageBody = page.body,
+            vendor = true,
         )
         return discovery
     }
@@ -666,13 +1015,8 @@ internal object PortalAutoDetector {
         runCatching { NetworkChannel.applyChannel(NetworkChannel.WIFI) }
     }
 
-    private fun currentSsid(context: Context): String {
-        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        val raw = runCatching { wifi?.connectionInfo?.ssid }.getOrNull().orEmpty()
-        val cleaned = raw.trim().trim('"')
-        if (cleaned.isBlank() || cleaned.equals("<unknown ssid>", true)) return ""
-        return cleaned
-    }
+    private fun currentSsid(context: Context): String =
+        runCatching { com.luminaauth.WifiSsidReader.currentSsid(context).orEmpty() }.getOrDefault("")
 
     private fun gatewayUrl(context: Context): String? {
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -854,15 +1198,21 @@ internal object PortalAutoDetector {
             val inputs = ArrayList<RawInput>()
             Regex("""(?is)<(input|button)\b([^>]*)>""").findAll(inner).forEach { im ->
                 val a = attrs(im.groupValues[2])
-                val name = htmlDecode(a["name"].orEmpty().ifBlank { a["id"].orEmpty() }).trim()
-                if (name.isBlank()) return@forEach
+                val rawName = htmlDecode(a["name"].orEmpty()).trim()
+                val rawId = htmlDecode(a["id"].orEmpty()).trim()
+                val ident = rawName.ifBlank { rawId }
                 val type = a["type"].orEmpty().ifBlank {
                     if (im.groupValues[1].equals("button", true)) "submit" else "text"
                 }
+                // 现代 SPA/React 常只写 id 或只有 type=password 而不写 name：
+                // 仍纳入表单模型以便生成 WebView 选择器；无 name 字段不会被拼进 HTTP 表单。
+                if (ident.isBlank() && !type.equals("password", true)) return@forEach
                 inputs += RawInput(
-                    name = name,
+                    name = ident,
                     value = htmlDecode(a["value"].orEmpty()),
                     type = type,
+                    hasName = rawName.isNotBlank(),
+                    id = rawId,
                 )
             }
             val action = htmlDecode(formAttrs["action"].orEmpty()).trim()
