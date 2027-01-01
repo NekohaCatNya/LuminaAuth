@@ -13,7 +13,6 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,9 +20,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,10 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,7 +50,9 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import com.luminaauth.R
+import com.airbnb.lottie.compose.LottieAnimation
+import com.airbnb.lottie.compose.LottieCompositionSpec
+import com.airbnb.lottie.compose.rememberLottieComposition
 import com.luminaauth.ui.icons.MiuixIcons
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -60,6 +61,8 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.VerticalScrollBar
+import top.yukonga.miuix.kmp.basic.rememberScrollBarAdapter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 // —— HyperCeiler provision 尺寸原值（res/values/dimens.xml + layout XML）——
@@ -70,8 +73,8 @@ private val ACTIONBAR_PADDING_H = 20.dp
 private val ACTIONBAR_PADDING_V = 8.dp
 /** provision_actionbar_icon_size：back_icon 40dp */
 private val ACTIONBAR_ICON_SIZE = 40.dp
-/** provision_preview_image_size：顶部图标 70dp（provision_preview_image_margin_top/bottom = 10dp / 8dp） */
-private val PREVIEW_IMAGE_SIZE = 70.dp
+/** provision_preview_image_size：顶部图标槽位 80dp（承载 140×140 Lottie 画布，内部图形约 60dp） */
+private val PREVIEW_IMAGE_SIZE = 80.dp
 private val PREVIEW_IMAGE_MARGIN_TOP = 10.dp
 private val PREVIEW_IMAGE_MARGIN_BOTTOM = 8.dp
 /** provision_title_padding_horizontal / bottom：35dp / 30dp；provision_title_text_size：32sp */
@@ -99,7 +102,7 @@ private val BOTTOM_MARGIN_BOTTOM = 44.dp
  * 布局照抄 HyperCeiler `library/provision` 的权限设置页：
  * - `provision_detail_layout.xml`：顶部 actionbar（返回）→ 70dp 预览图标 → 32sp 标题「权限设置」→ 内容区 weight 1；
  * - `PermissionSettingsActivity`：标题 `provision_permission_settings_title`、预览图标 `provision_service_state`
- *   （换成照 SukiSU Nova 盾牌画的 `ic_oobe_shield`）；
+ *   （换成 HyperOS 4 OOBE 提取的 `password.json` 小锁 Lottie 动图）；
  * - `provision_permission_layout.xml`：必须权限项（定位、通知）→「您可以稍后设置下列必要权限」（16/8dp、13sp）→ 可选项（电池优化、自启动，间距 10dp）；
  * - `PermissionItemView`（`provision_permission_list_item_view.xml`）：56dp 圆角列表项，左标题右勾选图标。
  * 权限项内容换成 LuminaAuth 实际需要的 4 个权限（定位 / 通知 / 电池优化 / 自启动），勾选状态按真实授权结果刷新；
@@ -258,18 +261,20 @@ internal fun OobePermissionScreen(
             }
         }
 
-        // preview_image：70dp 居中，marginTop 10dp / marginBottom 8dp
+        // preview_image：HyperOS 4 OOBE「设置手机密码」页同款小锁 Lottie 动图，循环播放
+        val passwordComposition by rememberLottieComposition(
+            LottieCompositionSpec.Asset("oobe/password.json")
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = PREVIEW_IMAGE_MARGIN_TOP, bottom = PREVIEW_IMAGE_MARGIN_BOTTOM),
             contentAlignment = Alignment.Center,
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_oobe_shield),
-                contentDescription = null,
+            LottieAnimation(
+                composition = passwordComposition,
+                iterations = 1,
                 modifier = Modifier.size(PREVIEW_IMAGE_SIZE),
-                contentScale = ContentScale.Fit,
             )
         }
 
@@ -285,12 +290,18 @@ internal fun OobePermissionScreen(
         )
 
         // provision_fragment_content + provision_permission_layout：容器 12dp + 列表 8dp，可滚动
-        Column(
+        val permissionScrollState = rememberScrollState()
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = CONTAINER_PADDING_H + LIST_PADDING_H),
+                .weight(1f),
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(permissionScrollState)
+                .padding(horizontal = CONTAINER_PADDING_H + LIST_PADDING_H)
+                .padding(bottom = 12.dp),
         ) {
             // 必须权限（点「继续」时校验并弹出申请）：定位、通知排在上面
             OobePermissionItem(
@@ -336,6 +347,13 @@ internal fun OobePermissionScreen(
             ) {
                 openAutoStartSettings(context)
             }
+        }
+        VerticalScrollBar(
+            adapter = rememberScrollBarAdapter(permissionScrollState),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight(),
+        )
         }
 
         // 底部按钮横向排列：「跳过」在左、「继续」在右（miuix 的 TextButton + Button，等宽）
@@ -391,7 +409,8 @@ private fun OobePermissionItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(LIST_ITEM_HEIGHT),
+                .heightIn(min = LIST_ITEM_HEIGHT)
+                .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.captionBar
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -97,6 +98,8 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.basic.VerticalScrollBar
+import top.yukonga.miuix.kmp.basic.rememberScrollBarAdapter
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurBlendMode
@@ -499,6 +502,13 @@ private fun UpdateContentMiuix(
                 }
             }
         }
+        VerticalScrollBar(
+            adapter = rememberScrollBarAdapter(lazyListState),
+            topAppBarScrollBehavior = topAppBarScrollBehavior,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight(),
+        )
     }
 }
 
@@ -515,6 +525,7 @@ private fun UpdateChannelCard(
     onUpdate: (UpdateChecker.Release) -> Unit,
     onRetry: () -> Unit,
 ) {
+    val notesScrollState = rememberScrollState()
     val subtitle = when (state) {
         ChannelUi.Checking -> if (isStable) "正在识别最新正式版…" else "正在识别最新预发布版本…"
         is ChannelUi.Ready -> {
@@ -640,19 +651,30 @@ private fun UpdateChannelCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 180.dp)
-                            .verticalScroll(rememberScrollState())
                     ) {
-                        Text(
-                            text = notes,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            color = colorScheme.onSurfaceVariantSummary,
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(notesScrollState)
+                        ) {
+                            Text(
+                                text = notes,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                color = colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                        VerticalScrollBar(
+                            adapter = rememberScrollBarAdapter(notesScrollState),
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight(),
                         )
                     }
                 }
             }
 
-            // 最下方「更新并安装」：等说明展开后再淡入，按钮样式照抄 OOBE 第四页底部按钮
+            // 最下方「下载并安装」：等说明展开后再淡入，按钮样式照抄 OOBE 第四页底部按钮
             AnimatedVisibility(
                 visible = showUpdateContent,
                 enter = expandVertically(
@@ -782,7 +804,7 @@ private fun UpdateInstallButton(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = "更新并安装",
+            text = "下载并安装",
             color = Color.White,
             fontSize = 17.sp,
         )

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- 凭据、插件与加密密钥不进入备份，避免密钥和密文被一起带走 -->
+    <exclude domain="file" path="secure_store" />
+    <exclude domain="file" path="xprefs" />
+    <exclude domain="file" path="plugins" />
+    <exclude domain="external" path="." />
+    <exclude domain="sharedpref" path="." />
+</full-backup-content>

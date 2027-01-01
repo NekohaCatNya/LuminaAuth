@@ -3,7 +3,11 @@ package com.luminaauth.plugin
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.luminaauth.security.SecureStorage
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Discovers and manages plugins:
@@ -17,37 +21,100 @@ object PluginManager {
     private const val PREFS = "plugin_prefs"
     private const val KEY_ACTIVE = "active_plugin_id"
     private const val KEY_GENERATED = "generated_plugin_ids"
+    private const val KEY_LEGACY_MIGRATED = "plaintext_plugins_migrated_v1"
+
+    private data class ScanCache(val stamp: String, val plugins: List<Plugin>)
+
+    @Volatile
+    private var cache: ScanCache? = null
 
     fun list(context: Context): List<Plugin> {
-        val result = ArrayList<Plugin>()
         val generatedIds = generatedIds(context)
+        val dir = externalDir(context)
+        val listed = try {
+            dir.listFiles()
+        } catch (e: Exception) {
+            com.luminaauth.LogBuffer.addDetail("PLUGIN", "external_scan_fail err=${e.message}")
+            return cache?.plugins ?: emptyList()
+        }
+        if (listed == null) {
+            // 目录不可读时不置迁移标记，避免把尚未迁移的旧明文插件永久锁死。
+            com.luminaauth.LogBuffer.addDetail("PLUGIN", "external_scan_fail err=null_listing")
+            return cache?.plugins ?: emptyList()
+        }
+        val files = listed.filter { it.isFile && isPluginFileName(it.name) }.sortedBy { it.name }
+        val stamp = buildStamp(files, generatedIds)
+        cache?.takeIf { it.stamp == stamp }?.let { return it.plugins }
+
+        val result = ArrayList<Plugin>()
+        val prefs = com.luminaauth.store.CrossPrefs.of(context, PREFS)
+        val allowLegacy = !prefs.getBoolean(KEY_LEGACY_MIGRATED, false)
+        var migrationFailed = false
         // 插件不再随 APK 内置：只扫描用户导入的外部插件目录。
         try {
-            val dir = externalDir(context)
-            dir.listFiles()?.filter { it.isFile && isPluginFileName(it.name) }?.sortedBy { it.name }
-                ?.forEach { f ->
-                    try {
-                        var plugin = PluginLoader.load(
-                            f.readText(Charsets.UTF_8), f.name, PluginSource.EXTERNAL,
-                        )
-                        if (plugin.id in generatedIds || isGeneratedByDescription(plugin.description)) {
-                            plugin = plugin.copy(source = PluginSource.GENERATED)
-                            if (plugin.id !in generatedIds) rememberGenerated(context, plugin.id)
-                        }
-                        if (result.none { it.id == plugin.id }) result.add(plugin)
-                    } catch (e: Exception) {
-                        com.luminaauth.LogBuffer.addDetail(
-                            "PLUGIN", "load_fail file=${f.name} err=${e.message}",
-                        )
+            files.forEach { f ->
+                try {
+                    val raw = try {
+                        f.readText(Charsets.UTF_8)
+                    } catch (t: Exception) {
+                        if (allowLegacy) migrationFailed = true
+                        throw t
                     }
+                    val yamlText: String
+                    if (SecureStorage.isEncrypted(raw)) {
+                        yamlText = SecureStorage.decryptText(context, raw, pluginAad(f.name))
+                            ?: throw IOException("plugin_decrypt_failed")
+                    } else {
+                        if (!allowLegacy) {
+                            // 一次性迁移完成后，外部再塞入的明文插件一律拒绝，避免绕过加密入口。
+                            com.luminaauth.LogBuffer.addDetail(
+                                "SECURITY", "legacy_plaintext_plugin_rejected file=${f.name}",
+                            )
+                            return@forEach
+                        }
+                        yamlText = raw
+                        // 旧版明文插件先原子加密覆盖，再解析；即使解析失败也不留明文。
+                        try {
+                            writeEncryptedPlugin(context, f, yamlText)
+                        } catch (t: Exception) {
+                            migrationFailed = true
+                            throw t
+                        }
+                    }
+                    var plugin = PluginLoader.load(yamlText, f.name, PluginSource.EXTERNAL)
+                    if (plugin.id in generatedIds || isGeneratedByDescription(plugin.description)) {
+                        plugin = plugin.copy(source = PluginSource.GENERATED)
+                        if (plugin.id !in generatedIds) rememberGenerated(context, plugin.id)
+                    }
+                    if (result.none { it.id == plugin.id }) result.add(plugin)
+                } catch (e: Exception) {
+                    com.luminaauth.LogBuffer.addDetail(
+                        "PLUGIN", "load_fail file=${f.name} err=${e.message}",
+                    )
                 }
-        } catch (e: Exception) {
-            com.luminaauth.LogBuffer.addDetail(
-                "PLUGIN", "external_scan_fail err=${e.message}",
-            )
+            }
+        } finally {
+            // 全部扫描/迁移结束才置位；若加密写入失败则不置位，保留下次重试机会。
+            if (allowLegacy && !migrationFailed) {
+                prefs.edit().putBoolean(KEY_LEGACY_MIGRATED, true).apply()
+            }
         }
-        return result
+        val frozen = result.toList()
+        cache = ScanCache(stamp, frozen)
+        return frozen
     }
+
+    private fun buildStamp(files: List<File>, generatedIds: Set<String>): String {
+        val sb = StringBuilder()
+        files.forEach { f ->
+            sb.append(f.name).append(':').append(f.length()).append(':')
+                .append(f.lastModified()).append(';')
+        }
+        sb.append("|g=").append(generatedIds.sorted().joinToString(","))
+        return sb.toString()
+    }
+
+    private fun pluginAad(fileName: String): String = "plugin:$fileName"
 
     /**
      * 绝不抛异常的取用当前插件：登录链路在后台线程调用它，抛出即可能演变成
@@ -127,8 +194,22 @@ object PluginManager {
             throw IllegalArgumentException("plugin id ${plugin.id} already exists")
         }
         val dir = externalDir(context)
-        File(dir, safeName).writeText(text, Charsets.UTF_8)
+        writeEncryptedPlugin(context, File(dir, safeName), text)
         com.luminaauth.LogBuffer.add("PLUGIN", "import id=${plugin.id} file=$safeName")
+        return plugin
+    }
+
+    /** 导入用户选择的原始 YAML 文本，校验通过后只以 AES 密文落盘。 */
+    fun importYaml(context: Context, rawYaml: String): Plugin {
+        if (rawYaml.isBlank()) throw IllegalArgumentException("YAML 内容为空")
+        val plugin = PluginLoader.load(rawYaml, "imported.plugin.yaml", PluginSource.EXTERNAL)
+        val dir = externalDir(context)
+        val safeId = plugin.id.map { ch ->
+            if (ch.isLetterOrDigit() || ch == '.' || ch == '_' || ch == '-') ch else '_'
+        }.joinToString("").trim('.').ifEmpty { "imported" }
+        val outFile = File(dir, "$safeId.plugin.yaml")
+        writeEncryptedPlugin(context, outFile, rawYaml)
+        com.luminaauth.LogBuffer.add("PLUGIN", "import id=${plugin.id} file=${outFile.name}")
         return plugin
     }
 
@@ -152,7 +233,7 @@ object PluginManager {
             target = File(dir, "$stem-$suffix.plugin.yaml")
             suffix++
         }
-        target.writeText(text, Charsets.UTF_8)
+        writeEncryptedPlugin(context, target, text)
         val ids = generatedIds(context).toMutableSet()
         ids.add(plugin.id)
         com.luminaauth.store.CrossPrefs.of(context, PREFS)
@@ -165,6 +246,7 @@ object PluginManager {
     fun delete(context: Context, plugin: Plugin) {
         if (plugin.source != PluginSource.EXTERNAL && plugin.source != PluginSource.GENERATED) return
         File(externalDir(context), plugin.fileName).delete()
+        cache = null
         if (plugin.source == PluginSource.GENERATED) {
             val ids = generatedIds(context).toMutableSet()
             if (ids.remove(plugin.id)) {
@@ -194,6 +276,28 @@ object PluginManager {
             .getStringSet(KEY_GENERATED, emptySet())?.toSet() ?: emptySet()
 
     // ---------------- internals ----------------
+
+    private fun writeEncryptedPlugin(context: Context, target: File, yamlText: String) {
+        val encrypted = SecureStorage.encryptText(context, yamlText, pluginAad(target.name))
+            ?: throw IOException("plugin_encrypt_failed")
+        val dir = target.parentFile ?: throw IOException("plugin_dir_unavailable")
+        if (!dir.exists() && !dir.mkdirs()) throw IOException("plugin_dir_unavailable")
+        val tmp = File(dir, ".${target.name}.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(encrypted, Charsets.UTF_8)
+            cache = null
+            try {
+                Files.move(
+                    tmp.toPath(), target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: Exception) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
 
     private fun externalDir(context: Context): File {
         val dir = context.getExternalFilesDir(PLUGIN_DIR)

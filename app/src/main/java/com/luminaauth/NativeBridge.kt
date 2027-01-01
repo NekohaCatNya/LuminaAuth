@@ -20,6 +20,14 @@ object NativeBridge {
     fun isNativeAvailable(): Boolean = sNativeAvailable
 
     @JvmStatic external fun nativeInit()
+
+    /** AES-256-GCM（Rust）：密钥由 Rust 在 keyDir 下生成并保存，aadContext 绑定用途/字段，失败返回 null。 */
+    @JvmStatic external fun nativeSecureEncrypt(
+        keyDir: String, aadContext: String, plaintext: ByteArray,
+    ): ByteArray?
+    @JvmStatic external fun nativeSecureDecrypt(
+        keyDir: String, aadContext: String, ciphertext: ByteArray,
+    ): ByteArray?
     @JvmStatic external fun nativeRegisterHttpsTransport(clazz: Class<*>)
     @JvmStatic external fun nativeAddLog(line: String, isDetail: Boolean)
     @JvmStatic external fun nativeGetAllText(isDetail: Boolean): String

@@ -3,8 +3,11 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <climits>
+#include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "log_ring_buffer.h"
 #include "fast_json.h"
@@ -12,6 +15,7 @@
 #include "plugin_engine.h"
 #include "har_generator.h"
 #include "fallback_engine.h"
+#include "rust_security.h"
 
 #define TAG "LuminaNative"
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, TAG, __VA_ARGS__)
@@ -125,6 +129,43 @@ static std::string jsonEscape(const std::string& in) {
     out.reserve(in.size() + 16);
     appendJsonEscapedUtf8(out, in);
     return out;
+}
+
+static bool jniReadByteArray(JNIEnv* env, jbyteArray array, std::vector<unsigned char>* out) {
+    if (env == nullptr || array == nullptr || out == nullptr) return false;
+    const jsize len = env->GetArrayLength(array);
+    if (len < 0) return false;
+    out->resize(static_cast<size_t>(len));
+    if (len > 0) {
+        env->GetByteArrayRegion(array, 0, len, reinterpret_cast<jbyte*>(out->data()));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            out->clear();
+            return false;
+        }
+    }
+    return true;
+}
+
+static jbyteArray jniNewByteArray(JNIEnv* env, const unsigned char* data, size_t len) {
+    if (env == nullptr || len > static_cast<size_t>(INT32_MAX)) return nullptr;
+    jbyteArray array = env->NewByteArray(static_cast<jsize>(len));
+    if (array == nullptr) return nullptr;
+    if (len > 0) {
+        if (data == nullptr) {
+            env->DeleteLocalRef(array);
+            return nullptr;
+        }
+        env->SetByteArrayRegion(
+            array, 0, static_cast<jsize>(len),
+            reinterpret_cast<const jbyte*>(data));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            env->DeleteLocalRef(array);
+            return nullptr;
+        }
+    }
+    return array;
 }
 
 extern "C" {
@@ -592,6 +633,59 @@ JNIEXPORT jboolean JNICALL
 Java_com_luminaauth_NativeBridge_nativeFallbackCoordinatorDestroy(JNIEnv* env, jclass cls, jlong handle) {
     (void)env; (void)cls;
     return lumina::fallbackCoordinatorDestroy((long long)handle) ? JNI_TRUE : JNI_FALSE;
+}
+
+// 数据安全：AES-256-GCM 加解密与密钥管理全部由 Rust 侧完成，JNI 只搬运字节。
+JNIEXPORT jbyteArray JNICALL
+Java_com_luminaauth_NativeBridge_nativeSecureEncrypt(JNIEnv* env, jclass cls,
+                                                     jstring keyDir, jstring aadContext,
+                                                     jbyteArray plain) {
+    (void)cls;
+    if (env == nullptr || keyDir == nullptr || aadContext == nullptr || plain == nullptr) return nullptr;
+    std::string dir = jniString(env, keyDir);
+    std::string ctx = jniString(env, aadContext);
+    std::vector<unsigned char> input;
+    if (!jniReadByteArray(env, plain, &input)) return nullptr;
+    unsigned char* out = nullptr;
+    size_t outLen = 0;
+    int rc = lumina_secure_encrypt(
+        reinterpret_cast<const unsigned char*>(dir.data()), dir.size(),
+        reinterpret_cast<const unsigned char*>(ctx.data()), ctx.size(),
+        input.empty() ? nullptr : input.data(), input.size(),
+        &out, &outLen);
+    jbyteArray result = (rc == 0) ? jniNewByteArray(env, out, outLen) : nullptr;
+    if (!input.empty()) std::memset(input.data(), 0, input.size());
+    if (out != nullptr) {
+        if (outLen > 0) std::memset(out, 0, outLen);
+        lumina_secure_free(out, outLen);
+    }
+    return result;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_luminaauth_NativeBridge_nativeSecureDecrypt(JNIEnv* env, jclass cls,
+                                                     jstring keyDir, jstring aadContext,
+                                                     jbyteArray cipher) {
+    (void)cls;
+    if (env == nullptr || keyDir == nullptr || aadContext == nullptr || cipher == nullptr) return nullptr;
+    std::string dir = jniString(env, keyDir);
+    std::string ctx = jniString(env, aadContext);
+    std::vector<unsigned char> input;
+    if (!jniReadByteArray(env, cipher, &input)) return nullptr;
+    unsigned char* out = nullptr;
+    size_t outLen = 0;
+    int rc = lumina_secure_decrypt(
+        reinterpret_cast<const unsigned char*>(dir.data()), dir.size(),
+        reinterpret_cast<const unsigned char*>(ctx.data()), ctx.size(),
+        input.empty() ? nullptr : input.data(), input.size(),
+        &out, &outLen);
+    jbyteArray result = (rc == 0) ? jniNewByteArray(env, out, outLen) : nullptr;
+    if (!input.empty()) std::memset(input.data(), 0, input.size());
+    if (out != nullptr) {
+        if (outLen > 0) std::memset(out, 0, outLen);
+        lumina_secure_free(out, outLen);
+    }
+    return result;
 }
 
 }

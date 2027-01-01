@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +31,8 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.VerticalScrollBar
+import top.yukonga.miuix.kmp.basic.rememberScrollBarAdapter
 import com.luminaauth.ui.icons.MiuixIcons
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
@@ -111,53 +114,62 @@ private fun UiReferenceContent(
         popupHost = { top.yukonga.miuix.kmp.utils.MiuixPopupUtils.MiuixPopupHost() },
     ) { topPadding ->
         com.luminaauth.ui.glass.BarBackdropContent(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .overScrollVertical()
-                    .scrollEndHaptic()
-                    .nestedScroll(scrollBehavior.nestedScrollConnection),
-                contentPadding = PaddingValues(
-                    start = 12.dp,
-                    end = 12.dp,
-                    top = topPadding.calculateTopPadding() + 8.dp,
-                    bottom = 32.dp,
-                ),
-            ) {
-                item {
-                    Card {
-                        items.forEach { item ->
-                            BasicComponent(
-                                title = item.name,
-                                summary = item.description,
-                                startAction = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(RoundedCornerShape(10.dp)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Image(
-                                            painter = painterResource(id = item.iconRes),
+            Box(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .overScrollVertical()
+                        .scrollEndHaptic()
+                        .nestedScroll(scrollBehavior.nestedScrollConnection),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = topPadding.calculateTopPadding() + 8.dp,
+                        bottom = 32.dp,
+                    ),
+                ) {
+                    item {
+                        Card {
+                            items.forEach { item ->
+                                BasicComponent(
+                                    title = item.name,
+                                    summary = item.description,
+                                    startAction = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(RoundedCornerShape(10.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Image(
+                                                painter = painterResource(id = item.iconRes),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(32.dp),
+                                            )
+                                        }
+                                    },
+                                    endActions = {
+                                        Icon(
+                                            imageVector = MiuixIcons.ChevronForward,
                                             contentDescription = null,
-                                            modifier = Modifier.size(32.dp),
+                                            modifier = Modifier.size(width = 10.dp, height = 16.dp),
+                                            tint = colorScheme.onSurfaceVariantActions,
                                         )
-                                    }
-                                },
-                                endActions = {
-                                    Icon(
-                                        imageVector = MiuixIcons.ChevronForward,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(width = 10.dp, height = 16.dp),
-                                        tint = colorScheme.onSurfaceVariantActions,
-                                    )
-                                },
-                                onClick = { onOpenLink(item.url) },
-                            )
+                                    },
+                                    onClick = { onOpenLink(item.url) },
+                                )
+                            }
                         }
                     }
                 }
+                VerticalScrollBar(
+                    adapter = rememberScrollBarAdapter(listState),
+                    topAppBarScrollBehavior = scrollBehavior,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight(),
+                )
             }
         }
     }

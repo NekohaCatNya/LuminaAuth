@@ -41,3 +41,6 @@
 -keep class com.luminaauth.CrashLog { *; }
 -keep class com.luminaauth.LuminaApp { *; }
 
+
+# ---- Lottie / okio 依赖的 jsr305 注解仅在编译期提供，运行时缺失不报错 ----
+-dontwarn javax.annotation.**

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -14,7 +15,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
@@ -31,6 +35,8 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.basic.VerticalScrollBar
+import top.yukonga.miuix.kmp.basic.rememberScrollBarAdapter
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.SolidColor
@@ -65,9 +71,11 @@ internal fun CollapsingPage(
     topContentPadding: Dp = 8.dp,
     bottomContentPadding: Dp = 28.dp,
     overlay: @Composable () -> Unit = {},
+    showScrollBar: Boolean = true,
     content: LazyListScope.() -> Unit,
 ) {
     val scrollBehavior = MiuixScrollBehavior()
+    val listState = rememberLazyListState()
     // 页面自带一层 BarBlurHost（Activity 层不再重复包一层，避免嵌套 backdrop）
     val blurEnabled = isRuntimeShaderSupported()
     BarBlurHost(enabled = blurEnabled) {
@@ -101,14 +109,26 @@ internal fun CollapsingPage(
         ) { padding ->
             BarBackdropContent(modifier = Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize()) {
-                    PageList(
-                        padding = padding,
-                        scrollBehavior = scrollBehavior,
-                        horizontalContentPadding = horizontalContentPadding,
-                        topContentPadding = topContentPadding,
-                        bottomContentPadding = bottomContentPadding,
-                        content = content,
-                    )
+                    Box(Modifier.fillMaxSize()) {
+                        PageList(
+                            padding = padding,
+                            scrollBehavior = scrollBehavior,
+                            listState = listState,
+                            horizontalContentPadding = horizontalContentPadding,
+                            topContentPadding = topContentPadding,
+                            bottomContentPadding = bottomContentPadding,
+                            content = content,
+                        )
+                        if (showScrollBar) {
+                            VerticalScrollBar(
+                                adapter = rememberScrollBarAdapter(listState),
+                                topAppBarScrollBehavior = scrollBehavior,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight(),
+                            )
+                        }
+                    }
                     overlay()
                 }
             }
@@ -236,9 +256,11 @@ internal fun DetailPage(
     onAction: (() -> Unit)? = null,
     snackbarHost: @Composable () -> Unit = {},
     overlay: @Composable () -> Unit = {},
+    showScrollBar: Boolean = true,
     content: LazyListScope.() -> Unit,
 ) {
     val scrollBehavior = MiuixScrollBehavior()
+    val listState = rememberLazyListState()
     // 页面自带一层 BarBlurHost（Activity 层不再重复包一层，避免嵌套 backdrop）
     val blurEnabled = isRuntimeShaderSupported()
     BarBlurHost(enabled = blurEnabled) {
@@ -257,11 +279,23 @@ internal fun DetailPage(
         ) { padding ->
             BarBackdropContent(modifier = Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize()) {
-                    PageList(
-                        padding = padding,
-                        scrollBehavior = scrollBehavior,
-                        content = content,
-                    )
+                    Box(Modifier.fillMaxSize()) {
+                        PageList(
+                            padding = padding,
+                            scrollBehavior = scrollBehavior,
+                            listState = listState,
+                            content = content,
+                        )
+                        if (showScrollBar) {
+                            VerticalScrollBar(
+                                adapter = rememberScrollBarAdapter(listState),
+                                topAppBarScrollBehavior = scrollBehavior,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight(),
+                            )
+                        }
+                    }
                     overlay()
                 }
             }
@@ -273,12 +307,14 @@ internal fun DetailPage(
 private fun PageList(
     padding: PaddingValues,
     scrollBehavior: ScrollBehavior,
+    listState: LazyListState,
     horizontalContentPadding: Dp = 16.dp,
     topContentPadding: Dp = 8.dp,
     bottomContentPadding: Dp = 28.dp,
     content: LazyListScope.() -> Unit,
 ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .overScrollVertical()

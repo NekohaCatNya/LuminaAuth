@@ -103,6 +103,7 @@ fun LoginPageGlass(
     CollapsingPage(
         title = "LuminaAuth",
         subtitle = "连接校园网后自动完成认证",
+        showScrollBar = false,
     ) {
         item {
             SectionTitle("账号")
@@ -195,7 +196,7 @@ fun LogPageGlass(logVersion: Int) {
         ActivityResultContracts.CreateDocument("text/plain")
     ) { uri -> if (uri != null) writeTo(uri, logText) }
 
-    CollapsingPage(title = "日志") {
+    CollapsingPage(title = "日志", showScrollBar = false) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GlassChip(if (autoScroll) "暂停滚动" else "自动滚动", Modifier.weight(1f)) {

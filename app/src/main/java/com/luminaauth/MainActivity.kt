@@ -408,9 +408,15 @@ fun SchoolAutologinApp() {
                         PrefUtils.setRememberPwdEnabled(context, it)
                         if (it) {
                             if (username.isNotBlank() && password.isNotBlank()) {
-                                PrefUtils.saveConfig(context, username, password, isp)
-                                // 保存了新凭据：需要重新认证
-                                AuthGlobalState.setStatus(AuthStatus.NEED_AUTH)
+                                if (!PrefUtils.saveConfig(context, username, password, isp)) {
+                                    rememberPwd = false
+                                    PrefUtils.setRememberPwdEnabled(context, false)
+                                    statusText = "保存配置失败"
+                                    LogBuffer.add("SECURITY", "save_config_failed")
+                                } else {
+                                    // 保存了新凭据：需要重新认证
+                                    AuthGlobalState.setStatus(AuthStatus.NEED_AUTH)
+                                }
                             }
                         } else {
                             PrefUtils.clearConfig(context)
@@ -429,8 +435,9 @@ fun SchoolAutologinApp() {
                             statusText = "上一次登录仍在进行，请稍候"
                             LogBuffer.addDetail("AUTH", "manual abort reason=busy")
                         } else {
-                            if (rememberPwd) {
-                                PrefUtils.saveConfig(context, username, password, isp)
+                            if (rememberPwd && !PrefUtils.saveConfig(context, username, password, isp)) {
+                                LogBuffer.add("SECURITY", "save_config_failed")
+                                Toast.makeText(context, "保存配置失败", Toast.LENGTH_SHORT).show()
                             }
                             statusText = "正在登录..."
                             // 手动登录：用户主动操作优先级最高，强制进入待认证状态
@@ -589,7 +596,7 @@ private fun LoginPage(
     onControlDrag: (Boolean) -> Unit,
 ) {
     val secondary = MiuixTheme.colorScheme.onSurfaceContainerVariant
-    com.luminaauth.ui.glass.CollapsingPage(title = "自动认证") {
+    com.luminaauth.ui.glass.CollapsingPage(title = "自动认证", showScrollBar = false) {
         item {
             androidx.compose.foundation.layout.Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -914,7 +921,7 @@ private fun LogPage() {
         }
     }
 
-    com.luminaauth.ui.glass.CollapsingPage(title = "日志") {
+    com.luminaauth.ui.glass.CollapsingPage(title = "日志", showScrollBar = false) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ActionChip(if (autoScroll) "暂停滚动" else "自动滚动", Modifier.weight(1.25f)) {

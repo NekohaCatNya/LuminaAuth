@@ -18,8 +18,8 @@ android {
         minSdk = 29
         multiDexEnabled = true
         targetSdk = targetSdkVersion
-        versionCode = 337
-        versionName = "1.1.9"
+        versionCode = 344
+        versionName = "1.2.0"
         buildConfigField("int", "COMPILE_SDK", compileSdkVersion.toString())
 
         externalNativeBuild {
@@ -107,6 +107,8 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
+    // OOBE 第二/三页顶部动图：直接播放 HyperOS 4 OOBE 提取的 Lottie JSON
+    implementation("com.airbnb.android:lottie-compose:6.7.1")
 
     implementation(files("libs/preference-1.2.1.aar"))
     implementation(files("libs/recyclerview-1.3.2.aar"))

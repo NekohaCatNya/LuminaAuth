@@ -24,6 +24,7 @@ class LuminaApp : Application() {
             LogBuffer.clearAll()
             LogForwarder.attach(this)
             runCatching { NativeBridge.isNativeAvailable() }
+            runCatching { PrefUtils.migrateLegacyConfig(this) }
             return
         }
         if (process.contains(":")) {
@@ -35,6 +36,7 @@ class LuminaApp : Application() {
         LogBuffer.clearAll()
         // 界面进程把日志转给服务进程统一持有；服务进程自己就是宿主，不再转发。
         LogForwarder.attach(this)
+        runCatching { PrefUtils.migrateLegacyConfig(this) }
         // 冷启动时上一轮服务进程可能已被系统回收，这里纠正一次运行态标记，
         // 否则界面会一直以为服务在跑、把日志白白转发出去。
         runCatching {

@@ -24,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.luminaauth.abouteffect.LocalEnableBlur
 import com.luminaauth.theme.LuminaAuthTheme
-import com.luminaauth.ui.PluginGenPage
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -36,20 +35,20 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 private val OOBE_BOTTOM_BUTTON_HEIGHT = 50.dp
 private val OOBE_BOTTOM_MARGIN_BOTTOM = 44.dp
 
-/** 第二页（权限设置）与第三页（生成插件）的 pager 页序号 */
+/** 第二页（权限设置）与第三页（基础设置）的 pager 页序号 */
 private const val PAGE_PERMISSION = 0
-private const val PAGE_PLUGIN_GEN = 1
+private const val PAGE_BASIC_SETTINGS = 1
 
 /**
- * OOBE 第二页（权限设置）与第三页（生成插件）共用的承载 Activity。
+ * OOBE 第二页（权限设置）与第三页（基础设置）共用的承载 Activity。
  *
  * 两页放在同一个 Activity 里，和高级设置页一样用 [HorizontalPager] 承载左右翻页（可滑动、可点按钮翻页）：
  * - 第二页 [OobePermissionScreen]：照 HyperCeiler provision 权限设置页布局的 4 项权限清单
- *   （定位 / 通知 / 电池优化 / 自启动），点按可去申请或跳转对应系统页，授权状态实时回填勾选图标。
+ *   （定位 / 通知 / 电池优化 / 自启动），顶部换成 HyperOS 4 OOBE 的小锁 Lottie 动图；
  *   点返回（左上角箭头 / 系统返回）回到第一页；点「继续」（必须权限齐全）或「跳过」翻到第三页。
- * - 第三页 [PluginGenPage]：样式沿用主界面的插件生成页，加标题栏返回箭头（翻回第二页）和底部
- *   「跳过 / 继续」按钮栏（[OobePluginBottomBar]）。「跳过」不生成插件直接进入第四页（设置完毕）；
- *   「继续」在保存插件成功后（弹窗确认完）也进入第四页。
+ * - 第三页 [OobeBasicSettingsScreen]：保留 HyperOS 4 OOBE 的「基础设置」页头（齿轮 Lottie 动图 + 大标题 +
+ *   顶部 miuix 模糊/折叠标题），标题以下复用插件生成页面内容；底部保留「跳过 / 继续」按钮栏
+ *   （[OobeBottomBar]），两键都进入第四页（设置完毕）。
  */
 class OobeSecondActivity : ComponentActivity() {
 
@@ -65,7 +64,7 @@ class OobeSecondActivity : ComponentActivity() {
                     val pagerState = rememberPagerState(pageCount = { 2 })
                     val coroutineScope = rememberCoroutineScope()
                     // 第三页系统返回翻回第二页（与之前独立 Activity 时的回退行为一致）；第二页返回仍交给系统 finish
-                    BackHandler(enabled = pagerState.currentPage == PAGE_PLUGIN_GEN) {
+                    BackHandler(enabled = pagerState.currentPage == PAGE_BASIC_SETTINGS) {
                         coroutineScope.launch { pagerState.animateScrollToPage(PAGE_PERMISSION) }
                     }
                     HorizontalPager(
@@ -77,19 +76,18 @@ class OobeSecondActivity : ComponentActivity() {
                                 onBack = { finish() },
                                 onFinish = {
                                     coroutineScope.launch {
-                                        pagerState.animateScrollToPage(PAGE_PLUGIN_GEN)
+                                        pagerState.animateScrollToPage(PAGE_BASIC_SETTINGS)
                                     }
                                 },
                             )
-                            else -> PluginGenPage(
-                                onPluginSaved = {},
+                            else -> OobeBasicSettingsScreen(
                                 onBack = {
                                     coroutineScope.launch {
                                         pagerState.animateScrollToPage(PAGE_PERMISSION)
                                     }
                                 },
                                 bottomBar = {
-                                    OobePluginBottomBar(
+                                    OobeBottomBar(
                                         onSkip = { startFourthPage() },
                                         onContinue = { startFourthPage() },
                                     )
@@ -117,7 +115,7 @@ class OobeSecondActivity : ComponentActivity() {
 
 /** OOBE 第三页底部按钮栏：「跳过」在左（miuix TextButton）、「继续」在右（miuix 主色 Button），等宽，压在列表底部。 */
 @Composable
-private fun OobePluginBottomBar(
+private fun OobeBottomBar(
     onSkip: () -> Unit,
     onContinue: () -> Unit,
 ) {

@@ -10,6 +10,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 regex = { version = "=1.11.1", default-features = false, features = ["std", "perf", "unicode"] }
+aes-gcm = "=0.10.3"
 
 [profile.release]
 opt-level = "s"

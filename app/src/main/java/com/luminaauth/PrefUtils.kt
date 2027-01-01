@@ -2,6 +2,7 @@ package com.luminaauth
 
 import android.content.Context
 import com.luminaauth.plugin.PluginManager
+import com.luminaauth.security.SecureStorage
 import com.luminaauth.store.CrossPrefs
 
 object PrefUtils {
@@ -30,6 +31,11 @@ object PrefUtils {
     private const val KEY_LISTENER_CONNECTED = "listener_connected"
     /** 应用内首次启动引导是否已经走完 */
     private const val KEY_FIRST_RUN_DONE = "first_run_done"
+    private const val KEY_USERNAME = "username"
+    private const val KEY_PASSWORD = "password"
+    private const val KEY_CREDENTIALS_MIGRATED = "credentials_encrypted_v1"
+    private const val AAD_USERNAME = "credential:username"
+    private const val AAD_PASSWORD = "credential:password"
     const val DEFAULT_POLL_INTERVAL_MS = 10000L
     const val DEFAULT_WAIT_TIME_MS = 5000L
     const val PALETTE_KEY_PREFIX = "palette_"
@@ -98,7 +104,11 @@ object PrefUtils {
         prefs(context).edit().putBoolean(KEY_REMEMBER_PWD, v).apply()
 
     @JvmStatic fun clearConfig(context: Context) =
-        prefs(context).edit().remove("username").remove("password").remove("isp").apply()
+        prefs(context).edit()
+            .remove(KEY_USERNAME)
+            .remove(KEY_PASSWORD)
+            .remove(KEY_ISP)
+            .apply()
 
     @JvmStatic fun getSsidList(context: Context): String {
         val persisted = prefs(context).getString(KEY_SSID_LIST, null)
@@ -157,17 +167,78 @@ object PrefUtils {
     @JvmStatic fun resetLoginUrl(context: Context) =
         prefs(context).edit().remove(KEY_LOGIN_URL).apply()
 
-    @JvmStatic fun saveConfig(context: Context, username: String, password: String, ispSuffix: String?) =
+    @JvmStatic fun saveConfig(
+        context: Context, username: String, password: String, ispSuffix: String?,
+    ): Boolean {
+        // 用户名与密码都必须 AES 加密后再写入跨进程配置，失败时绝不落明文。
+        val encUser = SecureStorage.encryptText(context, username, AAD_USERNAME) ?: return false
+        val encPass = SecureStorage.encryptText(context, password, AAD_PASSWORD) ?: return false
         prefs(context).edit()
-            .putString("username", username)
-            .putString("password", password)
+            .putString(KEY_USERNAME, encUser)
+            .putString(KEY_PASSWORD, encPass)
             .putString(KEY_ISP, ispSuffix ?: "")
+            .putBoolean(KEY_CREDENTIALS_MIGRATED, true)
             .apply()
+        return true
+    }
+
+    /**
+     * 一次性迁移旧版明文凭据；迁移完成后标记 credentials_encrypted_v1，
+     * 之后 loadConfig 不再接受任何明文 username/password。
+     * 即使当前没有凭据，首次启动也会置位标记，关闭“之后伪造明文仍可迁移”的窗口。
+     */
+    @JvmStatic fun migrateLegacyConfig(context: Context) {
+        val p = prefs(context)
+        if (p.getBoolean(KEY_CREDENTIALS_MIGRATED, false)) return
+        val rawUser = p.getString(KEY_USERNAME, null)
+        val rawPass = p.getString(KEY_PASSWORD, null)
+        if (rawUser == null && rawPass == null) {
+            // 旧 SP 里仍有凭据说明跨进程迁移因加密失败被推迟，先不要置迁移完成标记。
+            if (hasLegacySpCredentials(context)) return
+            p.edit().putBoolean(KEY_CREDENTIALS_MIGRATED, true).apply()
+            return
+        }
+        val encUser: String? = if (rawUser != null) {
+            if (SecureStorage.isEncrypted(rawUser)) {
+                SecureStorage.decryptText(context, rawUser, AAD_USERNAME) ?: return
+                rawUser
+            } else {
+                SecureStorage.encryptText(context, rawUser, AAD_USERNAME) ?: return
+            }
+        } else null
+        val encPass: String? = if (rawPass != null) {
+            if (SecureStorage.isEncrypted(rawPass)) {
+                SecureStorage.decryptText(context, rawPass, AAD_PASSWORD) ?: return
+                rawPass
+            } else {
+                SecureStorage.encryptText(context, rawPass, AAD_PASSWORD) ?: return
+            }
+        } else null
+        val e = p.edit().putBoolean(KEY_CREDENTIALS_MIGRATED, true)
+        if (encUser != null) e.putString(KEY_USERNAME, encUser)
+        if (encPass != null) e.putString(KEY_PASSWORD, encPass)
+        e.apply()
+    }
+
+    private fun hasLegacySpCredentials(context: Context): Boolean = runCatching {
+        val sp = context.applicationContext.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        sp.contains(KEY_USERNAME) || sp.contains(KEY_PASSWORD)
+    }.getOrDefault(false)
 
     @JvmStatic fun loadConfig(context: Context): Array<String>? {
+        migrateLegacyConfig(context)
         val p = prefs(context)
-        val u = p.getString("username", null) ?: return null
-        val pw = p.getString("password", null) ?: return null
+        val rawUser = p.getString(KEY_USERNAME, null) ?: return null
+        val rawPass = p.getString(KEY_PASSWORD, null) ?: return null
+        if (!SecureStorage.isEncrypted(rawUser) || !SecureStorage.isEncrypted(rawPass)) {
+            // 迁移标记已置位说明明文是迁移后被重新写入的，直接拒绝。
+            if (p.getBoolean(KEY_CREDENTIALS_MIGRATED, false)) {
+                LogBuffer.addDetail("SECURITY", "legacy_plaintext_credential_rejected")
+            }
+            return null
+        }
+        val u = SecureStorage.decryptText(context, rawUser, AAD_USERNAME) ?: return null
+        val pw = SecureStorage.decryptText(context, rawPass, AAD_PASSWORD) ?: return null
         // 旧版本可能没有写 isp 这一项，不能因此把已保存的账号密码判成无效
         val i = p.getString(KEY_ISP, "") ?: ""
         return arrayOf(u, pw, i)

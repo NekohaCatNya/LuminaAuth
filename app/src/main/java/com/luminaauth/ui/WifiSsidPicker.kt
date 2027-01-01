@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +54,8 @@ import com.luminaauth.ui.icons.MiuixIcons
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import com.luminaauth.ui.glass.GlassAlertDialog
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.VerticalScrollBar
+import top.yukonga.miuix.kmp.basic.rememberScrollBarAdapter
 
 /** 自动刷新周期：12 秒。 */
 private const val SCAN_REFRESH_MS = 12_000L
@@ -100,6 +104,7 @@ internal fun WifiSsidPickerDialog(
     var refreshTick by remember { mutableIntStateOf(0) }
     val picked = remember { mutableStateListOf<String>() }
     val existingSet = remember(existing) { existing.toSet() }
+    val listState = rememberLazyListState()
 
     // 每次重新打开对话框清空勾选；手动刷新（refreshTick 变化）不清空
     LaunchedEffect(show) {
@@ -181,7 +186,7 @@ internal fun WifiSsidPickerDialog(
                         modifier = Modifier.padding(vertical = 16.dp),
                     )
                 }
-                LazyColumn(Modifier.fillMaxWidth()) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
                     items(scanned, key = { it }) { ssid ->
                         val added = ssid in existingSet
                         val checked = added || picked.contains(ssid)
@@ -247,6 +252,12 @@ internal fun WifiSsidPickerDialog(
                         }
                     }
                 }
+                VerticalScrollBar(
+                    adapter = rememberScrollBarAdapter(listState),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight(),
+                )
             }
 
             Spacer(Modifier.size(12.dp))

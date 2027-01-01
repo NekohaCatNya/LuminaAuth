@@ -2,6 +2,7 @@ package com.luminaauth.store
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.luminaauth.security.SecureStorage
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -228,23 +229,36 @@ class CrossPrefs private constructor(private val file: File) {
                 val dir = File(context.applicationContext.filesDir, "xprefs")
                 val file = File(dir, "$name.json")
                 val store = CrossPrefs(file)
-                if (!file.exists()) migrateFrom(context, name, store)
+                if (!file.exists()) {
+                    val migrated = migrateFrom(context, name, store)
+                    // 凭据加密暂时失败时不缓存半迁移状态，下次访问重新尝试旧 SP -> 加密文件。
+                    if (!migrated) return store
+                }
                 instances[key] = store
                 return store
             }
         }
 
         /** 老版本已经存进 SharedPreferences 的数据，第一次建文件时搬过来，不能丢账号/开关。 */
-        private fun migrateFrom(context: Context, name: String, store: CrossPrefs) {
+        private fun migrateFrom(context: Context, name: String, store: CrossPrefs): Boolean {
             val sp: SharedPreferences = runCatching {
                 context.applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE)
-            }.getOrNull() ?: return
-            val all = runCatching { sp.all }.getOrNull() ?: return
-            if (all.isEmpty()) return
+            }.getOrNull() ?: return true
+            val all = runCatching { sp.all }.getOrNull() ?: return true
+            if (all.isEmpty()) return true
             val e = store.edit()
+            var credentialEncryptFailed = false
             all.forEach { (k, v) ->
                 when (v) {
-                    is String -> e.putString(k, v)
+                    is String -> {
+                        if (k == "username" || k == "password") {
+                            val aad = if (k == "username") "credential:username" else "credential:password"
+                            val enc = SecureStorage.encryptText(context, v, aad)
+                            if (enc == null) credentialEncryptFailed = true else e.putString(k, enc)
+                        } else {
+                            e.putString(k, v)
+                        }
+                    }
                     is Boolean -> e.putBoolean(k, v)
                     is Int -> e.putInt(k, v)
                     is Long -> e.putLong(k, v)
@@ -252,7 +266,13 @@ class CrossPrefs private constructor(private val file: File) {
                     is Set<*> -> e.putStringSet(k, v.filterIsInstance<String>().toSet())
                 }
             }
+            // 凭据加密失败时不要落盘/清旧 SP，保留旧数据等待下次重试，绝不把明文写进 xprefs。
+            if (credentialEncryptFailed) return false
+            if (name == "app_prefs") e.putBoolean("credentials_encrypted_v1", true)
             e.apply()
+            // 迁移完成后清掉旧 SharedPreferences，避免旧凭据明文残留在 shared_prefs 中。
+            runCatching { sp.edit().clear().apply() }
+            return true
         }
     }
 }

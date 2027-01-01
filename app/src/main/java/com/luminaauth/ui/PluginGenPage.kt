@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +25,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -48,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luminaauth.LogBuffer
+import com.luminaauth.oobe.OobePluginGenScaffold
 import com.luminaauth.PrefUtils
 import com.luminaauth.plugin.IspDef
 import com.luminaauth.plugin.PluginManager
@@ -66,6 +70,8 @@ import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.basic.VerticalScrollBar
+import top.yukonga.miuix.kmp.basic.rememberScrollBarAdapter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.luminaauth.theme.MiSansFontFamily
 
@@ -95,6 +101,8 @@ internal fun PluginGenPage(
     onBack: (() -> Unit)? = null,
     /** 非空时在页面底部固定显示一组按钮（OOBE 的「跳过 / 继续」）；主界面由底部 Dock 承担，不传 */
     bottomBar: (@Composable () -> Unit)? = null,
+    /** OOBE 第三页：复用插件生成全部逻辑，但换成「基础设置」页头（齿轮 Lottie + 折叠标题 + 顶部模糊） */
+    oobeBasicSettings: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -125,12 +133,63 @@ internal fun PluginGenPage(
     var ispIdDraft by remember { mutableStateOf("") }
     var ispNameDraft by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    // 识别成功后默认收起备用入口，避免整页一上来就被 URL 输入框占空间。
-    var manualExpanded by remember(analysis == null) { mutableStateOf(analysis == null) }
+    // 备用入口默认收起，点「展开」后再出现 URL 输入框。
+    var manualExpanded by remember(analysis == null) { mutableStateOf(false) }
+    // 「优先方式」「手动填写登录地址」默认展开，开始一键探测处理时才向上收起来
+    var generatorOptionsVisible by remember { mutableStateOf(true) }
+    // 处理完成、关闭结果弹窗后结果区向下展开
+    var resultExpanded by remember { mutableStateOf(analysis != null) }
     var dialog by remember { mutableStateOf<GenDialog?>(null) }
     // 关闭时 dialog 先变 null，再用上一份内容播滑出，避免滑出过程中变成空白框
     var lastDialog by remember { mutableStateOf<GenDialog?>(null) }
     LaunchedEffect(dialog) { if (dialog != null) lastDialog = dialog }
+    LaunchedEffect(analysis, dialog) {
+        if (analysis == null) {
+            resultExpanded = false
+        } else if (dialog == null) {
+            resultExpanded = true
+        }
+    }
+
+    fun closeDialog() {
+        if (dialog is GenDialog.Credentials) generatorOptionsVisible = true
+        dialog = null
+    }
+
+    // 导入已有的 *.plugin.yaml 认证插件：校验通过后加密落盘并设为当前插件，与一键生成二选一即可。
+    val importPluginLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val rawYaml = context.contentResolver.openInputStream(uri)?.use { input ->
+                        input.readBytes().toString(Charsets.UTF_8)
+                    } ?: error("无法读取所选插件文件")
+                    if (rawYaml.isBlank()) error("插件文件内容为空")
+                    val plugin = PluginManager.importYaml(context, rawYaml)
+                    PluginManager.setActive(context, plugin.id)
+                    PluginManager.reload(context)
+                    plugin
+                }
+            }
+            busy = false
+            result.onSuccess { plugin ->
+                dialog = GenDialog.Message(
+                    "插件已导入",
+                    "「${plugin.name}」已保存并设为当前插件。回到主页确认 SSID 后即可自动认证。",
+                )
+                onPluginSaved()
+            }.onFailure { error ->
+                dialog = GenDialog.Message(
+                    "导入失败",
+                    error.message ?: error.javaClass.simpleName,
+                )
+            }
+        }
+    }
 
     fun openIssuePage() {
         runCatching {
@@ -330,6 +389,7 @@ internal fun PluginGenPage(
                     },
                 )
             }.onFailure {
+                generatorOptionsVisible = true
                 SessionCapture.appendSummary("失败：没有自动识别到登录页\n${it.message ?: it.javaClass.simpleName}")
                 dialog = GenDialog.Message(
                     "没有自动识别到登录页",
@@ -348,6 +408,7 @@ internal fun PluginGenPage(
         }
         if (busy) return
         SessionCapture.reset("LuminaAuth 插件生成会话\n模式=手动地址\n地址=$raw\nSSID=$ssid\n")
+        resultExpanded = false
         busy = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -512,10 +573,7 @@ internal fun PluginGenPage(
         }
     }
 
-    CollapsingPage(
-        title = "插件生成",
-        onBack = onBack,
-        overlay = {
+    val pageOverlay: @Composable () -> Unit = {
             // OOBE 第三页：底部固定「跳过 / 继续」按钮，压在列表之上；对话框在它之后绘制，保证弹窗盖住按钮
             if (bottomBar != null) {
                 Box(
@@ -550,7 +608,7 @@ internal fun PluginGenPage(
                         "会话文件已保存到你所选位置。请前往 GitHub 新建 Issue 描述问题，并把这份认证会话文件作为附件上传。"
                     null -> ""
                 },
-                onDismissRequest = { dialog = null },
+                onDismissRequest = { closeDialog() },
             ) {
                 when (render) {
                     is GenDialog.Message -> {
@@ -562,7 +620,7 @@ internal fun PluginGenPage(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
-                            TextButton("知道了", onClick = { dialog = null }, modifier = Modifier.fillMaxWidth())
+                            TextButton("知道了", onClick = { closeDialog() }, modifier = Modifier.fillMaxWidth())
                         }
                     }
                     is GenDialog.ConfirmSession -> {
@@ -585,14 +643,16 @@ internal fun PluginGenPage(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            TextButton("知道了", onClick = { dialog = null }, modifier = Modifier.fillMaxWidth())
+                            TextButton("知道了", onClick = { closeDialog() }, modifier = Modifier.fillMaxWidth())
                         }
                     }
                     is GenDialog.Credentials -> {
                         CredentialPrompt(
                             initialUser = PrefUtils.loadConfig(context)?.getOrNull(0).orEmpty(),
-                            onCancel = { dialog = null },
+                            onCancel = { closeDialog() },
                             onStart = { user, pass ->
+                                generatorOptionsVisible = false
+                                resultExpanded = false
                                 dialog = null
                                 runAutoDetect(user.trim(), pass)
                             },
@@ -617,10 +677,15 @@ internal fun PluginGenPage(
                                 }
                             } else raw
                         }.take(80)
-                        LazyColumn(
+                        val pickListState = rememberLazyListState()
+                        Box(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 340.dp),
+                        ) {
+                        LazyColumn(
+                            state = pickListState,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             items(source) { req ->
                                 val selected = if (render.forCheck) {
@@ -686,6 +751,13 @@ internal fun PluginGenPage(
                                 }
                             }
                         }
+                        VerticalScrollBar(
+                            adapter = rememberScrollBarAdapter(pickListState),
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight(),
+                        )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -706,146 +778,202 @@ internal fun PluginGenPage(
                     null -> {}
                 }
             }
-        },
-    ) {
-        item {
+    }
+    val importCardContent: @Composable () -> Unit = {
+        SectionTitle("导入插件")
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                Text(
+                    "选择已有的 *.plugin.yaml 认证插件文件导入，导入后直接设为当前插件，无需重新探测。",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceContainerVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = {
+                        importPluginLauncher.launch(
+                            arrayOf("text/plain", "text/yaml", "application/x-yaml", "text/*", "*/*")
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                    colors = ButtonDefaults.buttonColorsPrimary(),
+                ) {
+                    Text("导入插件", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+
+    val oneKeyBody: @Composable () -> Unit = {
+        Text(
+            "保持连接校园 WiFi，不需要抓包。程序会探测门户跳转、解析登录表单，自动生成登录请求和在线检测。",
+            fontSize = 12.sp,
+            color = scheme.onSurfaceContainerVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = { dialog = GenDialog.Credentials },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !busy,
+            colors = ButtonDefaults.buttonColorsPrimary(),
+        ) {
+            Text("一键探测并生成", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        }
+        if (busy) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                InfiniteProgressIndicator(Modifier.size(16.dp), color = scheme.primary)
+                Spacer(Modifier.size(8.dp))
+                Text("正在处理…", fontSize = 12.sp, color = scheme.onSurfaceContainerVariant)
+            }
+        }
+        if (probeSummary.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            SectionDivider()
+            Spacer(Modifier.height(10.dp))
+            Text(
+                probeSummary,
+                fontSize = 11.sp,
+                lineHeight = 17.sp,
+                color = scheme.onSurfaceContainerVariant,
+            )
+        }
+    }
+
+    val priorityBody: @Composable () -> Unit = {
+        Text(
+            "认证时按顺序尝试：优先 POST/GET 的 HTTP 直连，失败后自动回退后台/前台 WebView。默认自动按此顺序生成。",
+            fontSize = 12.sp,
+            color = scheme.onSurfaceContainerVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            PriorityChip("自动", priorityMode == "heuristic") { priorityMode = "heuristic" }
+            PriorityChip("HTTP 优先", priorityMode == "http") { priorityMode = "http" }
+            PriorityChip("WebView 优先", priorityMode == "webview") { priorityMode = "webview" }
+            PriorityChip("仅 WebView", priorityMode == "webview_only") { priorityMode = "webview_only" }
+        }
+        Spacer(Modifier.height(8.dp))
+        val order = resolveAuthOrder(priorityMode, authHint)
+        val desc = when {
+            order == null -> "未探测到可自动解析的表单：不生成 auth.order（不可自动识别的门户标记为 unsupported）"
+            else -> "将写入 order：" + order.joinToString(" → ") { com.luminaauth.plugin.AuthMethod.label(it) }
+        }
+        Text(desc, fontSize = 10.sp, color = scheme.onSurfaceContainerVariant)
+        if (priorityMode == "heuristic" && authHint?.note?.isNotBlank() == true) {
+            Spacer(Modifier.height(3.dp))
+            Text(authHint?.note.orEmpty(), fontSize = 10.sp, color = scheme.onSurfaceContainerVariant)
+        }
+    }
+
+    val manualBody: @Composable () -> Unit = {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (manualExpanded) "填写登录页或完整 GET 登录接口" else "备用方式：登录页解析 / 手动接口",
+                    fontSize = 12.sp,
+                    color = scheme.onSurface,
+                )
+                AnimatedVisibility(
+                    visible = !manualExpanded,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    Text(
+                        "已经自动识别时可以不用填。",
+                        fontSize = 10.sp,
+                        color = scheme.onSurfaceContainerVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.size(8.dp))
+            SmallAction(
+                if (manualExpanded) "收起" else "展开",
+                onClick = { manualExpanded = !manualExpanded },
+            )
+        }
+        AnimatedVisibility(
+            visible = manualExpanded,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Column {
+                Spacer(Modifier.height(10.dp))
+                SectionDivider()
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "填登录页面地址会自动解析表单；也可以粘贴一条完整 GET 登录接口，账号密码可以保留抓包原值，也可以换成 \${username} / \${password} 占位。",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceContainerVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                TextField(
+                    value = manualUrl,
+                    onValueChange = { manualUrl = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "登录页面或登录接口 URL",
+                )
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    "解析这个地址",
+                    onClick = { runManualDetect() },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                )
+            }
+        }
+    }
+
+    val pageContent: LazyListScope.() -> Unit = {
+        // OOBE 保留导入插件入口；主界面「生成」页不显示导入（导入在高级设置里）
+        if (oobeBasicSettings) {
+            item(key = "oobe_import") { importCardContent() }
+        }
+        // 一键生成 / 优先方式 / 手动填写登录地址合并为同一张卡片；
+        // 开始处理后才把优先方式与手动地址收起，结果区仍按原来的独立卡片从上往下展开
+        item(key = "generator_merged") {
             SectionTitle("一键生成")
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                    Text(
-                        "保持连接校园 WiFi，不需要抓包。程序会探测门户跳转、解析登录表单，自动生成登录请求和在线检测。",
-                        fontSize = 12.sp,
-                        color = scheme.onSurfaceContainerVariant,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = { dialog = GenDialog.Credentials },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !busy,
-                        colors = ButtonDefaults.buttonColorsPrimary(),
-                    ) {
-                        Text("一键探测并生成", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    }
-                    if (busy) {
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            InfiniteProgressIndicator(Modifier.size(16.dp), color = scheme.primary)
-                            Spacer(Modifier.size(8.dp))
-                            Text("正在处理…", fontSize = 12.sp, color = scheme.onSurfaceContainerVariant)
-                        }
-                    }
-                    if (probeSummary.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        SectionDivider()
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            probeSummary,
-                            fontSize = 11.sp,
-                            lineHeight = 17.sp,
-                            color = scheme.onSurfaceContainerVariant,
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            SectionTitle("优先方式")
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                    Text(
-                        "认证时按顺序尝试：优先 POST/GET 的 HTTP 直连，失败后自动回退后台/前台 WebView。默认自动按此顺序生成。",
-                        fontSize = 12.sp,
-                        color = scheme.onSurfaceContainerVariant,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        PriorityChip("自动", priorityMode == "heuristic") { priorityMode = "heuristic" }
-                        PriorityChip("HTTP 优先", priorityMode == "http") { priorityMode = "http" }
-                        PriorityChip("WebView 优先", priorityMode == "webview") { priorityMode = "webview" }
-                        PriorityChip("仅 WebView", priorityMode == "webview_only") { priorityMode = "webview_only" }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    val order = resolveAuthOrder(priorityMode, authHint)
-                    val desc = when {
-                        order == null -> "未探测到可自动解析的表单：不生成 auth.order（不可自动识别的门户标记为 unsupported）"
-                        else -> "将写入 order：" + order.joinToString(" → ") { com.luminaauth.plugin.AuthMethod.label(it) }
-                    }
-                    Text(desc, fontSize = 10.sp, color = scheme.onSurfaceContainerVariant)
-                    if (priorityMode == "heuristic" && authHint?.note?.isNotBlank() == true) {
-                        Spacer(Modifier.height(3.dp))
-                        Text(authHint?.note.orEmpty(), fontSize = 10.sp, color = scheme.onSurfaceContainerVariant)
-                    }
-                }
-            }
-        }
-
-        item {
-            SectionTitle("手动填写登录地址")
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                if (manualExpanded) "填写登录页或完整 GET 登录接口" else "备用方式：登录页解析 / 手动接口",
-                                fontSize = 12.sp,
-                                color = scheme.onSurface,
-                            )
-                            AnimatedVisibility(
-                                visible = !manualExpanded,
-                                enter = fadeIn() + expandVertically(),
-                                exit = fadeOut() + shrinkVertically(),
-                            ) {
-                                Text(
-                                    "已经自动识别时可以不用填。",
-                                    fontSize = 10.sp,
-                                    color = scheme.onSurfaceContainerVariant,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.size(8.dp))
-                        SmallAction(
-                            if (manualExpanded) "收起" else "展开",
-                            onClick = { manualExpanded = !manualExpanded },
-                        )
-                    }
+                    oneKeyBody()
                     AnimatedVisibility(
-                        visible = manualExpanded,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically(),
+                        visible = generatorOptionsVisible,
+                        enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+                        exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top),
                     ) {
                         Column {
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(14.dp))
                             SectionDivider()
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(12.dp))
                             Text(
-                                "填登录页面地址会自动解析表单；也可以粘贴一条完整 GET 登录接口，账号密码可以保留抓包原值，也可以换成 \${username} / \${password} 占位。",
-                                fontSize = 12.sp,
-                                color = scheme.onSurfaceContainerVariant,
+                                "优先方式",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurface,
                             )
                             Spacer(Modifier.height(8.dp))
-                            TextField(
-                                value = manualUrl,
-                                onValueChange = { manualUrl = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                label = "登录页面或登录接口 URL",
+                            priorityBody()
+                            Spacer(Modifier.height(14.dp))
+                            SectionDivider()
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                "手动填写登录地址",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurface,
                             )
                             Spacer(Modifier.height(8.dp))
-                            TextButton(
-                                "解析这个地址",
-                                onClick = { runManualDetect() },
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = !busy,
-                            )
+                            manualBody()
                         }
                     }
                 }
@@ -854,6 +982,7 @@ internal fun PluginGenPage(
 
         if (analysis != null) {
             item {
+                ResultReveal(resultExpanded) {
                 SectionTitle("登录配置")
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
@@ -911,9 +1040,11 @@ internal fun PluginGenPage(
                         }
                     }
                 }
+                }
             }
 
             item {
+                ResultReveal(resultExpanded) {
                 SectionTitle("检测配置")
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
@@ -985,9 +1116,11 @@ internal fun PluginGenPage(
                         }
                     }
                 }
+                }
             }
 
             item {
+                ResultReveal(resultExpanded) {
                 SectionTitle("插件信息")
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
@@ -1013,9 +1146,11 @@ internal fun PluginGenPage(
                         )
                     }
                 }
+                }
             }
 
             item {
+                ResultReveal(resultExpanded) {
                 SectionTitle("运营商映射")
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
@@ -1153,14 +1288,18 @@ internal fun PluginGenPage(
                         )
                     }
                 }
+                }
             }
 
             item {
+                ResultReveal(resultExpanded) {
                 SectionTitle("YAML 预览")
                 YamlPreviewCard()
+                }
             }
 
             item {
+                ResultReveal(resultExpanded) {
                 Button(
                     onClick = { save() },
                     modifier = Modifier.fillMaxWidth(),
@@ -1169,11 +1308,27 @@ internal fun PluginGenPage(
                 ) {
                     Text("生成并保存插件", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
+                }
             }
         }
 
         // 有底部固定按钮栏时多留一段，保证「生成并保存插件」能完整滚到按钮上方
         item { Spacer(Modifier.height(if (bottomBar != null) 190.dp else 120.dp)) }
+    }
+
+    if (oobeBasicSettings) {
+        OobePluginGenScaffold(
+            onBack = onBack,
+            overlay = pageOverlay,
+            content = pageContent,
+        )
+    } else {
+        CollapsingPage(
+            title = "插件生成",
+            onBack = onBack,
+            overlay = pageOverlay,
+            content = pageContent,
+        )
     }
 }
 
@@ -1186,6 +1341,21 @@ private fun SectionDivider() {
             .height(1.dp)
             .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
     )
+}
+
+/** 结果区出现时由顶部向下展开，避免识别完成后内容突然整块跳出。 */
+@Composable
+private fun ResultReveal(
+    visible: Boolean,
+    content: @Composable () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+        exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top),
+    ) {
+        content()
+    }
 }
 
 /** 生成器界面「优先方式」→ auth.order；null 表示不写 auth 段（旧插件默认 [http]）。 */
@@ -1398,6 +1568,7 @@ private fun MappingChip(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun YamlPreviewCard() {
     val scheme = MiuixTheme.colorScheme
+    val previewScrollState = rememberScrollState()
     var analysis by GenSession.analysis
     var loginIndex by GenSession.loginIndex
     var checkIndex by GenSession.checkIndex
@@ -1482,33 +1653,44 @@ private fun YamlPreviewCard() {
         Box(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 220.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(14.dp),
+                .heightIn(max = 220.dp),
         ) {
-            when {
-                preview.isNotBlank() -> {
-                    SelectionContainer {
-                        Text(
-                            preview,
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
-                            fontFamily = MiSansFontFamily,
-                            color = scheme.onSurface,
-                        )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(previewScrollState)
+                    .padding(14.dp),
+            ) {
+                when {
+                    preview.isNotBlank() -> {
+                        SelectionContainer {
+                            Text(
+                                preview,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                fontFamily = MiSansFontFamily,
+                                color = scheme.onSurface,
+                            )
+                        }
                     }
+                    building -> Text(
+                        "正在生成预览…",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceContainerVariant,
+                    )
+                    else -> Text(
+                        "选好登录 / 检测请求后这里生成 YAML。",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceContainerVariant,
+                    )
                 }
-                building -> Text(
-                    "正在生成预览…",
-                    fontSize = 12.sp,
-                    color = scheme.onSurfaceContainerVariant,
-                )
-                else -> Text(
-                    "选好登录 / 检测请求后这里生成 YAML。",
-                    fontSize = 12.sp,
-                    color = scheme.onSurfaceContainerVariant,
-                )
             }
+            VerticalScrollBar(
+                adapter = rememberScrollBarAdapter(previewScrollState),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight(),
+            )
         }
     }
 }

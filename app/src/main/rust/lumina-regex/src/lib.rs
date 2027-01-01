@@ -1,7 +1,9 @@
-//! 线性时间正则桥接：只把编译与匹配暴露给 C++，其余项目仍是 Kotlin + C++。
+//! Rust 原生桥接：线性时间正则匹配 + AES-256-GCM 加密存储。
 //!
 //! 使用 `regex::bytes`，匹配对象是原始字节，允许 HTTP 响应不是合法 UTF-8；
 //! 匹配时间与输入长度近似线性，不会出现 `std::regex` 的指数回溯。
+
+mod security;
 
 use regex::bytes::{Captures, Regex, RegexBuilder};
 use std::os::raw::c_int;

@@ -33,7 +33,9 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.VerticalScrollBar
 import top.yukonga.miuix.kmp.basic.rememberScrollBarAdapter
@@ -44,6 +46,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,8 +65,6 @@ import androidx.compose.ui.unit.sp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import java.io.File
-import com.luminaauth.plugin.PluginLoader
 import com.luminaauth.plugin.PluginManager
 import com.luminaauth.plugin.PluginParseException
 import com.luminaauth.plugin.PluginRuntime
@@ -112,7 +113,13 @@ private fun AdvancedSettingsScreen(onBack: () -> Unit) {
     val lazyListState = rememberLazyListState()
     val ssidState = rememberTextFieldState()
     var customAuthUrl by rememberSaveable { mutableStateOf("") }
-    var ssidList by remember { mutableStateOf(PrefUtils.getSsidList(AppContext.get()).split(",").filter { it.isNotBlank() }) }
+    var ssidList by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        // 首次扫描插件可能触发 AES 解密/校验，放到 IO 线程避免阻塞首帧。
+        ssidList = withContext(Dispatchers.IO) {
+            PrefUtils.getSsidList(AppContext.get()).split(",").filter { it.isNotBlank() }
+        }
+    }
     var showResetSsidDialog by remember { mutableStateOf(false) }
     // 扫描选 SSID 对话框：先确认定位权限，没授权就申请
     var showSsidPicker by remember { mutableStateOf(false) }
@@ -525,6 +532,7 @@ private fun AdvancedSettingsScreen(onBack: () -> Unit) {
                             }
                             VerticalScrollBar(
                                 adapter = rememberScrollBarAdapter(pageListState),
+                                topAppBarScrollBehavior = pageScrollBehavior,
                                 modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
                             )
                         }
@@ -561,17 +569,8 @@ private fun PluginManagerCard(onError: (String) -> Unit) {
                 onError("文件读取失败：无法从所选文件读到任何内容")
                 return@rememberLauncherForActivityResult
             }
-            // 隐藏字符清洗与 YAML 校验都在 C++ 插件引擎内完成；这里落盘原始文本。
-            val yamlText = rawYaml
-            val plugin = PluginLoader.load(yamlText, "imported.plugin.yaml", PluginSource.EXTERNAL)
-            val pluginDir = PluginManager.pluginDir(AppContext.get())
-            if (!pluginDir.exists()) pluginDir.mkdirs()
-            // 插件 id 只作为文件名的一部分，过滤路径分隔符，避免导入时写出插件目录。
-            val safeId = plugin.id.map { ch ->
-                if (ch.isLetterOrDigit() || ch == '.' || ch == '_' || ch == '-') ch else '_'
-            }.joinToString("").trim('.').ifEmpty { "imported" }
-            val outFile = File(pluginDir, "$safeId.plugin.yaml")
-            outFile.writeText(yamlText)
+            // 隐藏字符清洗与 YAML 校验都在原生插件引擎内完成，落盘前由 Rust AES 加密。
+            PluginManager.importYaml(AppContext.get(), rawYaml)
             PluginManager.reload(AppContext.get())
             Toast.makeText(AppContext.get(), "插件导入成功", Toast.LENGTH_SHORT).show()
             tick++
