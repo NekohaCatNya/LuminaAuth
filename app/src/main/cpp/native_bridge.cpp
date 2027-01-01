@@ -265,6 +265,34 @@ Java_com_luminaauth_NativeBridge_nativePluginLogin(JNIEnv* env, jclass cls,
     return env->NewStringUTF(json.c_str());
 }
 
+JNIEXPORT void JNICALL
+Java_com_luminaauth_NativeBridge_nativeRegisterCancelToken(JNIEnv* env, jclass cls, jlong token) {
+    (void)env; (void)cls;
+    lumina::registerNativeCancelToken((unsigned long long)token);
+}
+
+JNIEXPORT void JNICALL
+Java_com_luminaauth_NativeBridge_nativeCancelRequest(JNIEnv* env, jclass cls, jlong token) {
+    (void)env; (void)cls;
+    lumina::cancelNativeRequest((unsigned long long)token);
+}
+
+JNIEXPORT void JNICALL
+Java_com_luminaauth_NativeBridge_nativeReleaseCancelToken(JNIEnv* env, jclass cls, jlong token) {
+    (void)env; (void)cls;
+    lumina::releaseNativeCancelToken((unsigned long long)token);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_luminaauth_NativeBridge_nativePluginLoginCancelable(JNIEnv* env, jclass cls,
+                                                             jstring pluginId, jstring stateJson,
+                                                             jlong token) {
+    std::string json = lumina::pluginLoginJsonCancelable(jniString(env, pluginId),
+                                                         jniString(env, stateJson, "{}"),
+                                                         (unsigned long long)token);
+    return env->NewStringUTF(json.c_str());
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_luminaauth_NativeBridge_nativeGetAuthConfig(JNIEnv* env, jclass cls, jstring pluginId) {
     if (pluginId == nullptr) return env->NewStringUTF("{\"ok\":false,\"error\":\"plugin_not_loaded\"}");

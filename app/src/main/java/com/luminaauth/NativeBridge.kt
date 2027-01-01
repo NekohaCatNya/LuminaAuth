@@ -44,6 +44,11 @@ object NativeBridge {
     @JvmStatic external fun nativePluginLoad(yaml: String, fileName: String, source: String): String
     @JvmStatic external fun nativePluginCheck(pluginId: String, stateJson: String): String
     @JvmStatic external fun nativePluginLogin(pluginId: String, stateJson: String): String
+    /** 可取消的登录调用：先注册 token，超时后 cancel，工作线程结束 release。 */
+    @JvmStatic external fun nativeRegisterCancelToken(token: Long)
+    @JvmStatic external fun nativeCancelRequest(token: Long)
+    @JvmStatic external fun nativeReleaseCancelToken(token: Long)
+    @JvmStatic external fun nativePluginLoginCancelable(pluginId: String, stateJson: String, token: Long): String
     /** 取插件的 auth / fallback 配置（含插件内容 hash）。 */
     @JvmStatic external fun nativeGetAuthConfig(pluginId: String): String
     @JvmStatic external fun nativeTcpPing(host: String, port: Int): Boolean

@@ -1,6 +1,7 @@
 #include "plugin_engine.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -12,9 +13,11 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "json_escape.h"
 #include "native_http.h"
 #include "rust_regex.h"
 
@@ -758,25 +761,7 @@ struct Plugin {
 // ---------------------------------------------------------------------------
 
 static std::string jsonStr(const std::string& s) {
-    std::string out = "\"";
-    for (char cc : s) {
-        unsigned char c = (unsigned char)cc;
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (c < 0x20) {
-                    char buf[8];
-                    snprintf(buf, sizeof(buf), "\\u%04x", c);
-                    out += buf;
-                } else out += (char)c;
-        }
-    }
-    out += '"';
-    return out;
+    return "\"" + jsonEscapeContent(s) + "\"";
 }
 
 static std::string jsonOpt(const std::optional<std::string>& v) { return v ? jsonStr(*v) : "null"; }
@@ -1773,6 +1758,33 @@ static std::map<std::string, Plugin> g_registry;
 
 } // namespace
 
+namespace {
+std::mutex g_cancelMutex;
+std::unordered_map<unsigned long long, std::shared_ptr<std::atomic<bool>>> g_cancelTokens;
+} // namespace
+
+void registerNativeCancelToken(unsigned long long token) {
+    if (token == 0) return;
+    std::lock_guard<std::mutex> lock(g_cancelMutex);
+    g_cancelTokens.emplace(token, std::make_shared<std::atomic<bool>>(false));
+}
+
+void releaseNativeCancelToken(unsigned long long token) {
+    std::lock_guard<std::mutex> lock(g_cancelMutex);
+    g_cancelTokens.erase(token);
+}
+
+void cancelNativeRequest(unsigned long long token) {
+    if (token == 0) return;
+    std::shared_ptr<std::atomic<bool>> flag;
+    {
+        std::lock_guard<std::mutex> lock(g_cancelMutex);
+        auto it = g_cancelTokens.find(token);
+        if (it != g_cancelTokens.end()) flag = it->second;
+    }
+    if (flag) flag->store(true, std::memory_order_relaxed);
+}
+
 std::string pluginLoadJson(const std::string& yaml, const std::string& fileName, const std::string& source) {
     (void)fileName;
     (void)source;
@@ -1854,28 +1866,36 @@ struct JsonParser {
     JsonValue parse() {
         ws();
         JsonValue v = value();
+        ws();
+        if (i != s.size()) throw std::runtime_error("invalid json trailing data");
         return v;
     }
 
     JsonValue value() {
         ws();
-        if (i >= s.size()) return JsonValue{};
+        if (i >= s.size()) throw std::runtime_error("invalid json value");
         char c = s[i];
         if (c == '"') return stringValue();
         if (c == '{') return object();
         if (c == '[') return array();
         if (c == 't' || c == 'f') return boolValue();
-        if (c == 'n') { i = std::min(s.size(), i + 4); return JsonValue{}; }
-        return numberValue();
+        if (c == 'n') {
+            if (s.compare(i, 4, "null") != 0) throw std::runtime_error("invalid json null");
+            i += 4;
+            return JsonValue{};
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) return numberValue();
+        throw std::runtime_error("invalid json value");
     }
 
     JsonValue stringValue() {
         JsonValue v; v.type = JsonValue::Type::Str;
-        if (i >= s.size() || s[i] != '"') return v;
+        if (i >= s.size() || s[i] != '"') throw std::runtime_error("invalid json string");
         ++i;
+        bool closed = false;
         while (i < s.size()) {
             char c = s[i++];
-            if (c == '"') break;
+            if (c == '"') { closed = true; break; }
             if (c == '\\' && i < s.size()) {
                 char n = s[i++];
                 switch (n) {
@@ -1888,13 +1908,15 @@ struct JsonParser {
                     case 'r': v.str.push_back('\r'); break;
                     case 't': v.str.push_back('\t'); break;
                     case 'u': {
+                        if (i + 4 > s.size()) throw std::runtime_error("invalid json unicode escape");
                         unsigned code = 0;
-                        for (int k = 0; k < 4 && i < s.size(); ++k) {
+                        for (int k = 0; k < 4; ++k) {
                             char h = s[i++];
                             code <<= 4;
-                            if (h >= '0' && h <= '9') code |= h - '0';
-                            else if (h >= 'a' && h <= 'f') code |= h - 'a' + 10;
-                            else if (h >= 'A' && h <= 'F') code |= h - 'A' + 10;
+                            if (h >= '0' && h <= '9') code |= (unsigned)(h - '0');
+                            else if (h >= 'a' && h <= 'f') code |= (unsigned)(h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') code |= (unsigned)(h - 'A' + 10);
+                            else throw std::runtime_error("invalid json unicode escape");
                         }
                         // 仅处理 BMP；代理对不展开，保留原码点近似。
                         if (code < 0x80) v.str.push_back((char)code);
@@ -1908,28 +1930,49 @@ struct JsonParser {
                         }
                         break;
                     }
-                    default: v.str.push_back(n);
+                    default: throw std::runtime_error("invalid json escape");
                 }
             } else v.str.push_back(c);
         }
+        if (!closed) throw std::runtime_error("unterminated json string");
         return v;
     }
 
     JsonValue numberValue() {
         JsonValue v; v.type = JsonValue::Type::Num;
-        std::string n;
-        while (i < s.size() && (std::isdigit((unsigned char)s[i]) || s[i] == '-' || s[i] == '+' || s[i] == '.' || s[i] == 'e' || s[i] == 'E')) {
-            n.push_back(s[i++]);
+        const size_t start = i;
+        if (i < s.size() && s[i] == '-') ++i;
+        if (i >= s.size() || !std::isdigit((unsigned char)s[i])) throw std::runtime_error("invalid json number");
+        while (i < s.size() && std::isdigit((unsigned char)s[i])) ++i;
+        if (i < s.size() && s[i] == '.') {
+            ++i;
+            if (i >= s.size() || !std::isdigit((unsigned char)s[i])) throw std::runtime_error("invalid json number");
+            while (i < s.size() && std::isdigit((unsigned char)s[i])) ++i;
         }
+        if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+            ++i;
+            if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+            if (i >= s.size() || !std::isdigit((unsigned char)s[i])) throw std::runtime_error("invalid json number");
+            while (i < s.size() && std::isdigit((unsigned char)s[i])) ++i;
+        }
+        const std::string n = s.substr(start, i - start);
         v.num = std::atof(n.c_str());
         return v;
     }
 
     JsonValue boolValue() {
         JsonValue v; v.type = JsonValue::Type::Bool;
-        if (i < s.size() && s[i] == 't') { v.boolean = true; i = std::min(s.size(), i + 4); }
-        else { v.boolean = false; i = std::min(s.size(), i + 5); }
-        return v;
+        if (s.compare(i, 4, "true") == 0) {
+            v.boolean = true;
+            i += 4;
+            return v;
+        }
+        if (s.compare(i, 5, "false") == 0) {
+            v.boolean = false;
+            i += 5;
+            return v;
+        }
+        throw std::runtime_error("invalid json bool");
     }
 
     JsonValue object() {
@@ -1937,36 +1980,47 @@ struct JsonParser {
         JsonDepthScope depthGuard(depth);
         JsonValue v; v.type = JsonValue::Type::Obj;
         ++i; // {
+        ws();
+        if (i < s.size() && s[i] == '}') { ++i; return v; }
         while (i < s.size()) {
             ws();
-            if (i >= s.size()) break;
-            if (s[i] == '}') { ++i; break; }
+            if (i >= s.size() || s[i] != '"') throw std::runtime_error("invalid json object key");
             JsonValue key = stringValue();
             ws();
-            if (i < s.size() && s[i] == ':') ++i;
+            if (i >= s.size() || s[i] != ':') throw std::runtime_error("invalid json object colon");
+            ++i;
             v.obj[key.str] = value();
             ws();
-            if (i < s.size() && s[i] == ',') { ++i; continue; }
-            if (i < s.size() && s[i] == '}') { ++i; break; }
+            if (i >= s.size()) throw std::runtime_error("unterminated json object");
+            if (s[i] == '}') { ++i; return v; }
+            if (s[i] != ',') throw std::runtime_error("invalid json object separator");
+            ++i;
+            ws();
+            if (i >= s.size() || s[i] == '}') throw std::runtime_error("invalid json trailing comma");
         }
-        return v;
+        throw std::runtime_error("unterminated json object");
     }
 
     JsonValue array() {
         if (depth >= kMaxDepth) throw std::runtime_error("json nesting too deep");
         JsonDepthScope depthGuard(depth);
         JsonValue v; v.type = JsonValue::Type::Arr;
-        ++i;
+        ++i; // [
+        ws();
+        if (i < s.size() && s[i] == ']') { ++i; return v; }
         while (i < s.size()) {
             ws();
-            if (i >= s.size()) break;
-            if (s[i] == ']') { ++i; break; }
+            if (i >= s.size() || s[i] == ']') throw std::runtime_error("invalid json array value");
             v.arr.push_back(value());
             ws();
-            if (i < s.size() && s[i] == ',') { ++i; continue; }
-            if (i < s.size() && s[i] == ']') { ++i; break; }
+            if (i >= s.size()) throw std::runtime_error("unterminated json array");
+            if (s[i] == ']') { ++i; return v; }
+            if (s[i] != ',') throw std::runtime_error("invalid json array separator");
+            ++i;
+            ws();
+            if (i >= s.size() || s[i] == ']') throw std::runtime_error("invalid json trailing comma");
         }
-        return v;
+        throw std::runtime_error("unterminated json array");
     }
 };
 
@@ -2180,10 +2234,26 @@ struct HttpOutcome {
     std::string error;
 };
 
+static bool cancelRequested(const std::atomic<bool>* cancel) {
+    return cancel != nullptr && cancel->load(std::memory_order_relaxed);
+}
+
+static RunResult cancelledRunResult() {
+    RunResult rr;
+    rr.outcome = "ERROR";
+    rr.reason = "cancelled";
+    rr.detail = "request_cancelled";
+    return rr;
+}
+
 static HttpOutcome performRequest(const Plugin& p, const std::string& method,
                                   const std::string& url, const std::optional<std::string>& body,
-                                  const Headers& headers) {
+                                  const Headers& headers, const std::atomic<bool>* cancel) {
     HttpOutcome out;
+    if (cancelRequested(cancel)) {
+        out.error = "cancelled";
+        return out;
+    }
     try {
         validateUrl(url, p.hosts, "runtime.url");
     } catch (const PluginError& e) {
@@ -2193,7 +2263,7 @@ static HttpOutcome performRequest(const Plugin& p, const std::string& method,
     std::string hb = headerBlock(headers);
     std::string referer = headerValue(headers, "Referer");
     HttpResult r = httpRequest(method, url, body.value_or(""), referer, hb,
-                               std::max(p.timing.connectTimeoutMs, p.timing.readTimeoutMs));
+                               std::max(p.timing.connectTimeoutMs, p.timing.readTimeoutMs), cancel);
     if (!r.error.empty()) {
         out.error = r.error;
         return out;
@@ -2204,8 +2274,9 @@ static HttpOutcome performRequest(const Plugin& p, const std::string& method,
     return out;
 }
 
-static RunResult runCheck(const Plugin& p, State& st) {
+static RunResult runCheck(const Plugin& p, State& st, const std::atomic<bool>* cancel) {
     RunResult rr;
+    if (cancelRequested(cancel)) return cancelledRunResult();
     if (!p.check.present) {
         rr.outcome = "ERROR";
         rr.reason = "no_check";
@@ -2215,7 +2286,8 @@ static RunResult runCheck(const Plugin& p, State& st) {
     std::optional<std::string> body;
     if (p.check.body) body = expandTemplate(*p.check.body, st);
     Headers headers = expandHeaders(mergeHeaders(p.headers, p.check.headers), st);
-    HttpOutcome resp = performRequest(p, p.check.method, url, body, headers);
+    HttpOutcome resp = performRequest(p, p.check.method, url, body, headers, cancel);
+    if (cancelRequested(cancel)) return cancelledRunResult();
     if (!resp.ok) {
         rr.outcome = "UNREACHABLE";
         rr.reason = resp.error.empty() ? "transport" : resp.error;
@@ -2245,17 +2317,19 @@ static RunResult runCheck(const Plugin& p, State& st) {
     return rr;
 }
 
-static RunResult runLogin(const Plugin& p, State& st) {
+static RunResult runLogin(const Plugin& p, State& st, const std::atomic<bool>* cancel) {
     RunResult rr;
     int stepIndex = 0;
     for (const StepDef& step : p.steps) {
+        if (cancelRequested(cancel)) return cancelledRunResult();
         std::string expanded = expandTemplate(step.url, st);
         if (stepIndex == 0) expanded = applyBaseOverride(expanded, st.loginUrlOverride);
         ++stepIndex;
         std::optional<std::string> body;
         if (step.body) body = expandTemplate(*step.body, st);
         Headers headers = expandHeaders(mergeHeaders(p.headers, step.headers), st);
-        HttpOutcome resp = performRequest(p, step.method, expanded, body, headers);
+        HttpOutcome resp = performRequest(p, step.method, expanded, body, headers, cancel);
+        if (cancelRequested(cancel)) return cancelledRunResult();
         if (!resp.ok) {
             rr.outcome = "ERROR";
             rr.reason = resp.error.empty() ? "transport" : resp.error;
@@ -2307,7 +2381,9 @@ static RunResult runLogin(const Plugin& p, State& st) {
     return rr;
 }
 
-static std::string pluginRun(const std::string& pluginId, const std::string& stateJson, bool login) {
+static std::string pluginRun(const std::string& pluginId, const std::string& stateJson, bool login,
+                             const std::atomic<bool>* cancel = nullptr) {
+    if (cancelRequested(cancel)) return resultJson(cancelledRunResult());
     Plugin p;
     {
         std::lock_guard<std::mutex> lock(g_registryMutex);
@@ -2322,7 +2398,7 @@ static std::string pluginRun(const std::string& pluginId, const std::string& sta
         p = it->second;
     }
     State st = parseState(stateJson);
-    RunResult rr = login ? runLogin(p, st) : runCheck(p, st);
+    RunResult rr = login ? runLogin(p, st, cancel) : runCheck(p, st, cancel);
     return resultJson(rr);
 }
 
@@ -2332,6 +2408,18 @@ std::string pluginCheckJson(const std::string& pluginId, const std::string& stat
 
 std::string pluginLoginJson(const std::string& pluginId, const std::string& stateJson) {
     return pluginRun(pluginId, stateJson, true);
+}
+
+std::string pluginLoginJsonCancelable(const std::string& pluginId,
+                                      const std::string& stateJson,
+                                      unsigned long long token) {
+    std::shared_ptr<std::atomic<bool>> flag;
+    if (token != 0) {
+        std::lock_guard<std::mutex> lock(g_cancelMutex);
+        auto it = g_cancelTokens.find(token);
+        if (it != g_cancelTokens.end()) flag = it->second;
+    }
+    return pluginRun(pluginId, stateJson, true, flag.get());
 }
 
 } // namespace lumina

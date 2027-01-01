@@ -16,6 +16,7 @@ import com.luminaauth.plugin.resolveIsp
 import com.luminaauth.plugin.SessionState
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 认证流程编排的 Android 平台壳：
@@ -35,6 +36,8 @@ object FallbackCoordinator {
 
     private const val VERIFY_ATTEMPTS = 3
     private const val VERIFY_INTERVAL_MS = 1500L
+    private const val HTTP_CANCEL_GRACE_MS = 1500L
+    private val nextCancelToken = AtomicLong(1L)
 
     fun authenticate(
         context: Context,
@@ -189,7 +192,13 @@ object FallbackCoordinator {
     }
 
     private fun runActivity(app: Context, rid: String, waitUserMs: Long, runningMs: Long): String? {
-        FallbackNotifications.showWaiting(app, rid)
+        if (!FallbackNotifications.showWaiting(app, rid)) {
+            LogBuffer.add(
+                "FALLBACK",
+                "rid=$rid stage=activity notify=0 result=${FallbackProtocol.Code.NOTIFICATION_DENIED}",
+            )
+            return FallbackProtocol.Code.NOTIFICATION_DENIED
+        }
         try {
             val code = PendingFallbackStore.awaitActivity(rid, waitUserMs, runningMs)
             if (code == null) {
@@ -220,13 +229,35 @@ object FallbackCoordinator {
             val timeoutMs = plugin.auth.timeouts.httpMs.coerceIn(1000, 120000).toLong()
             val outcomeRef = java.util.concurrent.atomic.AtomicReference<Outcome?>(null)
             val errorRef = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val cancelToken = nextCancelToken.getAndIncrement()
+            NativeBridge.nativeRegisterCancelToken(cancelToken)
             val worker = Thread({
-                try { outcomeRef.set(PluginRuntime.login(state)) } catch (t: Throwable) { errorRef.set(t) }
+                try {
+                    outcomeRef.set(PluginRuntime.login(state, cancelToken))
+                } catch (t: Throwable) {
+                    errorRef.set(t)
+                } finally {
+                    runCatching { NativeBridge.nativeReleaseCancelToken(cancelToken) }
+                }
             }, "fallback-http")
             worker.isDaemon = true
-            worker.start()
+            try {
+                worker.start()
+            } catch (t: Throwable) {
+                runCatching { NativeBridge.nativeReleaseCancelToken(cancelToken) }
+                throw t
+            }
             worker.join(timeoutMs)
-            if (worker.isAlive) return HttpResult(false, "认证超时", FallbackProtocol.Code.HTTP_TIMEOUT)
+            if (worker.isAlive) {
+                // 超时后通过原生取消令牌中断 socket / 阻止后续请求步骤，避免线程继续提交与
+                // 后续 WebView 尝试并发；HTTPS Java 调用由自身 connect/read 超时收敛。
+                runCatching { NativeBridge.nativeCancelRequest(cancelToken) }
+                worker.join(HTTP_CANCEL_GRACE_MS)
+                if (worker.isAlive) {
+                    LogBuffer.addDetail("AUTH_FLOW", "fallback-http cancel grace elapsed, worker still active")
+                }
+                return HttpResult(false, "认证超时", FallbackProtocol.Code.HTTP_TIMEOUT)
+            }
             errorRef.get()?.let { throw it }
             return when (outcomeRef.get()) {
                 Outcome.SUCCESS -> HttpResult(true, "认证成功", "success")

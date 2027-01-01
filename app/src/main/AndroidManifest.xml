@@ -109,6 +109,7 @@
             android:launchMode="singleTask"
             android:process=":webview"
             android:taskAffinity=""
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|fontScale|density"
             android:theme="@style/Theme.Lumina.Transparent" />
 
         <!-- WebView 兜底请求/结果/状态桥：只在 :autologin 进程持有密码等运行时参数 -->

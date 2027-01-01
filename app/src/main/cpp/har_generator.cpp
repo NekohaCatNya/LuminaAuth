@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+#include "json_escape.h"
+
 namespace lumina {
 namespace {
 
@@ -61,28 +63,37 @@ struct JsonParser {
 
     JsonValue parse() {
         ws();
-        return value();
+        JsonValue v = value();
+        ws();
+        if (i != s.size()) throw std::runtime_error("invalid json trailing data");
+        return v;
     }
 
     JsonValue value() {
         ws();
-        if (i >= s.size()) return JsonValue{};
+        if (i >= s.size()) throw std::runtime_error("invalid json value");
         char c = s[i];
         if (c == '"') return stringValue();
         if (c == '{') return object();
         if (c == '[') return array();
         if (c == 't' || c == 'f') return boolValue();
-        if (c == 'n') { i = std::min(s.size(), i + 4); return JsonValue{}; }
-        return numberValue();
+        if (c == 'n') {
+            if (s.compare(i, 4, "null") != 0) throw std::runtime_error("invalid json null");
+            i += 4;
+            return JsonValue{};
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) return numberValue();
+        throw std::runtime_error("invalid json value");
     }
 
     JsonValue stringValue() {
         JsonValue v; v.type = JsonValue::Type::Str;
-        if (i >= s.size() || s[i] != '"') return v;
+        if (i >= s.size() || s[i] != '"') throw std::runtime_error("invalid json string");
         ++i;
+        bool closed = false;
         while (i < s.size()) {
             char c = s[i++];
-            if (c == '"') break;
+            if (c == '"') { closed = true; break; }
             if (c == '\\' && i < s.size()) {
                 char n = s[i++];
                 switch (n) {
@@ -95,13 +106,15 @@ struct JsonParser {
                     case 'r': v.str.push_back('\r'); break;
                     case 't': v.str.push_back('\t'); break;
                     case 'u': {
+                        if (i + 4 > s.size()) throw std::runtime_error("invalid json unicode escape");
                         unsigned code = 0;
-                        for (int k = 0; k < 4 && i < s.size(); ++k) {
+                        for (int k = 0; k < 4; ++k) {
                             char h = s[i++];
                             code <<= 4;
-                            if (h >= '0' && h <= '9') code |= h - '0';
-                            else if (h >= 'a' && h <= 'f') code |= h - 'a' + 10;
-                            else if (h >= 'A' && h <= 'F') code |= h - 'A' + 10;
+                            if (h >= '0' && h <= '9') code |= (unsigned)(h - '0');
+                            else if (h >= 'a' && h <= 'f') code |= (unsigned)(h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') code |= (unsigned)(h - 'A' + 10);
+                            else throw std::runtime_error("invalid json unicode escape");
                         }
                         if (code < 0x80) v.str.push_back((char)code);
                         else if (code < 0x800) {
@@ -114,66 +127,97 @@ struct JsonParser {
                         }
                         break;
                     }
-                    default: v.str.push_back(n);
+                    default: throw std::runtime_error("invalid json escape");
                 }
             } else v.str.push_back(c);
         }
+        if (!closed) throw std::runtime_error("unterminated json string");
         return v;
     }
 
     JsonValue numberValue() {
         JsonValue v; v.type = JsonValue::Type::Num;
-        std::string n;
-        while (i < s.size() && (std::isdigit((unsigned char)s[i]) || s[i] == '-' || s[i] == '+' ||
-                                s[i] == '.' || s[i] == 'e' || s[i] == 'E')) {
-            n.push_back(s[i++]);
+        const size_t start = i;
+        if (i < s.size() && s[i] == '-') ++i;
+        if (i >= s.size() || !std::isdigit((unsigned char)s[i])) throw std::runtime_error("invalid json number");
+        while (i < s.size() && std::isdigit((unsigned char)s[i])) ++i;
+        if (i < s.size() && s[i] == '.') {
+            ++i;
+            if (i >= s.size() || !std::isdigit((unsigned char)s[i])) throw std::runtime_error("invalid json number");
+            while (i < s.size() && std::isdigit((unsigned char)s[i])) ++i;
         }
+        if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+            ++i;
+            if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+            if (i >= s.size() || !std::isdigit((unsigned char)s[i])) throw std::runtime_error("invalid json number");
+            while (i < s.size() && std::isdigit((unsigned char)s[i])) ++i;
+        }
+        const std::string n = s.substr(start, i - start);
         v.num = std::atof(n.c_str());
         return v;
     }
 
     JsonValue boolValue() {
         JsonValue v; v.type = JsonValue::Type::Bool;
-        if (i < s.size() && s[i] == 't') { v.boolean = true; i = std::min(s.size(), i + 4); }
-        else { v.boolean = false; i = std::min(s.size(), i + 5); }
-        return v;
+        if (s.compare(i, 4, "true") == 0) {
+            v.boolean = true;
+            i += 4;
+            return v;
+        }
+        if (s.compare(i, 5, "false") == 0) {
+            v.boolean = false;
+            i += 5;
+            return v;
+        }
+        throw std::runtime_error("invalid json bool");
     }
 
     JsonValue object() {
         if (depth >= kMaxDepth) throw std::runtime_error("json nesting too deep");
         JsonDepthScope depthGuard(depth);
         JsonValue v; v.type = JsonValue::Type::Obj;
-        ++i;
+        ++i; // {
+        ws();
+        if (i < s.size() && s[i] == '}') { ++i; return v; }
         while (i < s.size()) {
             ws();
-            if (i >= s.size()) break;
-            if (s[i] == '}') { ++i; break; }
+            if (i >= s.size() || s[i] != '"') throw std::runtime_error("invalid json object key");
             JsonValue key = stringValue();
             ws();
-            if (i < s.size() && s[i] == ':') ++i;
+            if (i >= s.size() || s[i] != ':') throw std::runtime_error("invalid json object colon");
+            ++i;
             v.obj[key.str] = value();
             ws();
-            if (i < s.size() && s[i] == ',') { ++i; continue; }
-            if (i < s.size() && s[i] == '}') { ++i; break; }
+            if (i >= s.size()) throw std::runtime_error("unterminated json object");
+            if (s[i] == '}') { ++i; return v; }
+            if (s[i] != ',') throw std::runtime_error("invalid json object separator");
+            ++i;
+            ws();
+            if (i >= s.size() || s[i] == '}') throw std::runtime_error("invalid json trailing comma");
         }
-        return v;
+        throw std::runtime_error("unterminated json object");
     }
 
     JsonValue array() {
         if (depth >= kMaxDepth) throw std::runtime_error("json nesting too deep");
         JsonDepthScope depthGuard(depth);
         JsonValue v; v.type = JsonValue::Type::Arr;
-        ++i;
+        ++i; // [
+        ws();
+        if (i < s.size() && s[i] == ']') { ++i; return v; }
         while (i < s.size()) {
             ws();
-            if (i >= s.size()) break;
-            if (s[i] == ']') { ++i; break; }
+            if (i >= s.size() || s[i] == ']') throw std::runtime_error("invalid json array value");
             v.arr.push_back(value());
             ws();
-            if (i < s.size() && s[i] == ',') { ++i; continue; }
-            if (i < s.size() && s[i] == ']') { ++i; break; }
+            if (i >= s.size()) throw std::runtime_error("unterminated json array");
+            if (s[i] == ']') { ++i; return v; }
+            if (s[i] != ',') throw std::runtime_error("invalid json array separator");
+            ++i;
+            ws();
+            if (i >= s.size() || s[i] == ']') throw std::runtime_error("invalid json trailing comma");
         }
-        return v;
+        throw std::runtime_error("unterminated json array");
     }
 };
 
@@ -191,28 +235,7 @@ std::optional<JsonValue> parseJson(const std::string& body) {
 }
 
 std::string jsonQuote(const std::string& in) {
-    std::string out = "\"";
-    for (unsigned char c : in) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (c < 0x20) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
-                    out += buf;
-                } else {
-                    out.push_back((char)c);
-                }
-        }
-    }
-    out.push_back('"');
-    return out;
+    return "\"" + jsonEscapeContent(in) + "\"";
 }
 
 std::string jsonToString(const JsonValue& v) {

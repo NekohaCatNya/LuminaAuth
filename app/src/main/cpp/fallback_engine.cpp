@@ -521,6 +521,7 @@ static const char* HOST_NOT_ALLOWED = "HOST_NOT_ALLOWED";
 static const char* NO_WEBVIEW = "NO_WEBVIEW";
 static const char* SSL_ERROR = "SSL_ERROR";
 static const char* ACCOUNT_LOCKED = "ACCOUNT_LOCKED";
+static const char* NOTIFICATION_DENIED = "NOTIFICATION_DENIED";
 static const char* USER_CANCEL = "USER_CANCEL";
 } // namespace Code
 
@@ -1105,11 +1106,14 @@ private:
     }
 
     std::string onSslError(const std::string& url) {
-        if (hostAllowed(url, hosts_)) {
-            return "{\"action\":\"none\",\"ssl\":\"proceed\"}";
+        // 证书错误一律不放行：即便在 allowed_hosts 白名单里也不自动 proceed，
+        // 避免中间人证书被无条件信任。登录主页证书异常直接终止并返回 SSL_ERROR，
+        // 其他子资源证书异常由 WebView cancel 掉。
+        if (finished_) {
+            return "{\"action\":\"none\",\"ssl\":\"cancel\"}";
         }
         const std::string uHost = urlHost(url);
-        if (!finished_ && phase_ == Phase::Load && !uHost.empty() && uHost == loginHost()) {
+        if (hostAllowed(url, hosts_) || (!uHost.empty() && uHost == loginHost())) {
             return finish(Code::SSL_ERROR, "ssl_error", selectorHit_, false, "cancel");
         }
         return "{\"action\":\"none\",\"ssl\":\"cancel\"}";
@@ -1967,6 +1971,7 @@ std::string fallbackCodeMessage(const std::string& code) {
     if (code == Code::INJECT_FAILED) return "表单填写失败";
     if (code == Code::PAGE_ERROR) return "页面加载失败";
     if (code == Code::RENDER_GONE) return "WebView 渲染进程退出";
+    if (code == Code::NOTIFICATION_DENIED) return "通知权限未开启，无法打开认证页面";
     if (code == Code::USER_CANCEL) return "已取消后台认证";
     return "登录失败: " + code;
 }
@@ -2032,7 +2037,7 @@ static bool isHardCode(const std::string& code) {
     return code == Code::PASSWORD_WRONG || code == Code::CAPTCHA ||
            code == Code::HOST_NOT_ALLOWED || code == Code::NO_WEBVIEW ||
            code == Code::SSL_ERROR || code == Code::ACCOUNT_LOCKED ||
-           code == Code::USER_CANCEL;
+           code == Code::NOTIFICATION_DENIED || code == Code::USER_CANCEL;
 }
 
 static bool isBlankCpp(const std::string& s) {

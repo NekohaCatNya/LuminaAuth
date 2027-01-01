@@ -15,6 +15,16 @@ std::string pluginLoadJson(const std::string& yaml,
 std::string pluginCheckJson(const std::string& pluginId, const std::string& stateJson);
 std::string pluginLoginJson(const std::string& pluginId, const std::string& stateJson);
 
+// 可取消的登录：调用前先 registerNativeCancelToken(token)，超时/取消时调用
+// cancelNativeRequest(token)；底层 HTTP 连接与后续步骤看到标志后会尽快中止。
+// 工作线程结束后调用 releaseNativeCancelToken(token)。
+void registerNativeCancelToken(unsigned long long token);
+void cancelNativeRequest(unsigned long long token);
+void releaseNativeCancelToken(unsigned long long token);
+std::string pluginLoginJsonCancelable(const std::string& pluginId,
+                                      const std::string& stateJson,
+                                      unsigned long long token);
+
 // 运行时取插件的 auth / fallback 配置（含插件内容 hash），返回 JSON。
 std::string pluginAuthConfigJson(const std::string& pluginId);
 

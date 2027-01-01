@@ -179,7 +179,8 @@ class WebViewRunner(
         s.builtInZoomControls = false
         s.displayZoomControls = false
         s.setGeolocationEnabled(false)
-        s.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        // 禁止 HTTPS 页面加载 HTTP 混合内容，避免降级被中间人利用。
+        s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         val ua = s.userAgentString.orEmpty()
         if (!ua.contains(UA_SUFFIX)) s.userAgentString = ua + " " + UA_SUFFIX
         // 跨域 iframe（统一认证/SSO 常见）需要第三方 Cookie；只在本应用 WebView 内生效。
@@ -314,7 +315,10 @@ class WebViewRunner(
         }
 
         override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-            if (stopped) return
+            if (stopped) {
+                runCatching { handler?.cancel() }
+                return
+            }
             val url = error?.url.orEmpty()
             val res = dispatch(event("ssl_error").put("url", url))
             if (res.optString("ssl", "cancel") == "proceed") {

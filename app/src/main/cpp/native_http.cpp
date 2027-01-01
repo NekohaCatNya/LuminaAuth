@@ -88,7 +88,13 @@ static UrlParts parseUrl(const std::string& url) {
 }
 
 // 非阻塞 connect + select 超时；成功返回 socket，失败返回 -1 并写入 err
-static int connectWithTimeout(const std::string& host, int port, int timeoutMs, std::string& err) {
+static bool isCancelled(const std::atomic<bool>* cancel) {
+    return cancel != nullptr && cancel->load(std::memory_order_relaxed);
+}
+
+static int connectWithTimeout(const std::string& host, int port, int timeoutMs,
+                              std::string& err, const std::atomic<bool>* cancel = nullptr) {
+    if (isCancelled(cancel)) { err = "cancelled"; return -1; }
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
@@ -106,6 +112,12 @@ static int connectWithTimeout(const std::string& host, int port, int timeoutMs, 
         err = "socket_failed";
         return -1;
     }
+    if (isCancelled(cancel)) {
+        close(sock);
+        freeaddrinfo(res);
+        err = "cancelled";
+        return -1;
+    }
     bindSocketToIface(sock);
 
     fcntl(sock, F_SETFL, O_NONBLOCK);
@@ -117,25 +129,47 @@ static int connectWithTimeout(const std::string& host, int port, int timeoutMs, 
         return -1;
     }
     if (rc < 0) {
-        fd_set wfds;
-        FD_ZERO(&wfds);
-        FD_SET(sock, &wfds);
-        struct timeval tv;
-        tv.tv_sec = timeoutMs / 1000;
-        tv.tv_usec = (timeoutMs % 1000) * 1000;
-        rc = select(sock + 1, nullptr, &wfds, nullptr, &tv);
-        if (rc <= 0) {
-            close(sock);
-            freeaddrinfo(res);
-            err = (rc == 0) ? "connect_timeout" : "select_error";
-            return -1;
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(timeoutMs > 0 ? timeoutMs : 1);
+        bool connected = false;
+        while (true) {
+            if (isCancelled(cancel)) {
+                err = "cancelled";
+                break;
+            }
+            auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                err = "connect_timeout";
+                break;
+            }
+            long long remainingMs =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+            long long sliceMs = std::min<long long>(remainingMs > 0 ? remainingMs : 1, 200);
+            fd_set wfds;
+            FD_ZERO(&wfds);
+            FD_SET(sock, &wfds);
+            struct timeval tv;
+            tv.tv_sec = (time_t)(sliceMs / 1000);
+            tv.tv_usec = (suseconds_t)((sliceMs % 1000) * 1000);
+            rc = select(sock + 1, nullptr, &wfds, nullptr, &tv);
+            if (rc < 0) {
+                if (errno == EINTR) continue;
+                err = "select_error";
+                break;
+            }
+            if (rc == 0) continue;
+            int soErr = 0;
+            socklen_t len = sizeof(soErr);
+            if (getsockopt(sock, SOL_SOCKET, SO_ERROR, &soErr, &len) < 0 || soErr != 0) {
+                err = "connect_refused";
+                break;
+            }
+            connected = true;
+            break;
         }
-        int soErr = 0;
-        socklen_t len = sizeof(soErr);
-        if (getsockopt(sock, SOL_SOCKET, SO_ERROR, &soErr, &len) < 0 || soErr != 0) {
+        if (!connected) {
             close(sock);
             freeaddrinfo(res);
-            err = "connect_refused";
             return -1;
         }
     }
@@ -146,10 +180,12 @@ static int connectWithTimeout(const std::string& host, int port, int timeoutMs, 
     return sock;
 }
 
-static bool sendAll(int sock, const std::string& data) {
+static bool sendAll(int sock, const std::string& data, const std::atomic<bool>* cancel = nullptr) {
     size_t sent = 0;
     while (sent < data.size()) {
+        if (isCancelled(cancel)) return false;
         ssize_t n = send(sock, data.c_str() + sent, data.size() - sent, 0);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         sent += (size_t)n;
     }
@@ -213,7 +249,7 @@ static bool chunkedBodyComplete(const std::string& raw, size_t bodyStart) {
 }
 
 // 读响应：真正的总截止时间 + 达到 Content-Length / chunked 终止块即提前结束。
-static std::string readAll(int sock, int timeoutMs) {
+static std::string readAll(int sock, int timeoutMs, const std::atomic<bool>* cancel = nullptr) {
     std::string out;
     out.reserve(8192);
     const auto deadline = std::chrono::steady_clock::now() +
@@ -222,23 +258,27 @@ static std::string readAll(int sock, int timeoutMs) {
     long long contentLength = -1;
     bool chunked = false;
     while (true) {
+        if (isCancelled(cancel)) break;
         auto now = std::chrono::steady_clock::now();
         if (now >= deadline) break;
         long long remainingMs =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
         if (remainingMs <= 0) break;
+        // 分片 select，保证取消标志能及时生效。
+        long long sliceMs = std::min<long long>(remainingMs, 200);
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(sock, &rfds);
         struct timeval tv;
-        tv.tv_sec = (time_t)(remainingMs / 1000);
-        tv.tv_usec = (suseconds_t)((remainingMs % 1000) * 1000);
+        tv.tv_sec = (time_t)(sliceMs / 1000);
+        tv.tv_usec = (suseconds_t)((sliceMs % 1000) * 1000);
         int rc = select(sock + 1, &rfds, nullptr, nullptr, &tv);
         if (rc < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (rc == 0) break;
+        if (rc == 0) continue;
+        if (isCancelled(cancel)) break;
         char buf[4096];
         ssize_t n = recv(sock, buf, sizeof(buf), 0);
         if (n < 0) {
@@ -371,6 +411,58 @@ static void parseResponse(const std::string& raw, HttpResult& r) {
     if ((int)r.body.size() > kMaxBodyBytes) r.body.resize(kMaxBodyBytes);
 }
 
+// 过滤单个头部字段值中的 CR/LF/NUL，避免头注入。
+static std::string sanitizeHeaderValue(const std::string& value) {
+    std::string out;
+    out.reserve(value.size());
+    for (char c : value) {
+        if (c == '\r' || c == '\n' || c == '\0') continue;
+        out.push_back(c);
+    }
+    return out;
+}
+
+// 把 extraHeaders 归一化为逐行 CRLF 结尾的合法头块。
+// 调用方可能用 "\n" 拼接且不带结尾换行（例如 PortalLoginValidator），
+// 直接拼接会导致最后一个自定义头与后续默认头粘连。
+static std::string normalizeHeaderBlock(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size() + 16);
+    size_t i = 0;
+    while (i < raw.size()) {
+        size_t start = i;
+        while (i < raw.size() && raw[i] != '\r' && raw[i] != '\n') ++i;
+        std::string line = raw.substr(start, i - start);
+        // 去掉 NUL 等控制字节，避免把原始控制字符写进请求头。
+        std::string cleaned;
+        cleaned.reserve(line.size());
+        for (char ch : line) {
+            if (ch != '\0') cleaned.push_back(ch);
+        }
+        line.swap(cleaned);
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        size_t first = 0;
+        while (first < line.size() && (line[first] == ' ' || line[first] == '\t')) ++first;
+        if (first > 0) line.erase(0, first);
+        if (!line.empty()) {
+            size_t colon = line.find(':');
+            bool valid = colon != std::string::npos && colon > 0;
+            if (valid) {
+                for (size_t k = 0; k < colon; ++k) {
+                    unsigned char ch = (unsigned char)line[k];
+                    if (ch <= 0x20 || ch >= 0x7F || ch == ':') { valid = false; break; }
+                }
+            }
+            if (valid) {
+                out += line;
+                out += "\r\n";
+            }
+        }
+        while (i < raw.size() && (raw[i] == '\r' || raw[i] == '\n')) ++i;
+    }
+    return out;
+}
+
 // 插件声明之外的兜底头：保证老插件不带 headers 时行为不变。
 static bool headerPresent(const std::string& block, const std::string& name) {
     std::string lowerBlock = block;
@@ -386,20 +478,33 @@ HttpResult httpRequest(const std::string& method,
                        const std::string& body,
                        const std::string& referer,
                        const std::string& extraHeaders,
-                       int timeoutMs) {
+                       int timeoutMs,
+                       const std::atomic<bool>* cancel) {
     HttpResult r;
+    if (isCancelled(cancel)) {
+        r.error = "cancelled";
+        return r;
+    }
     UrlParts p = parseUrl(url);
     if (!p.ok) {
         r.error = "unsupported_url";
         return r;
     }
-    if (p.https) {
-        return httpsRequestViaJava(method, url, body, referer, extraHeaders, timeoutMs);
-    }
     if (timeoutMs <= 0) timeoutMs = 8000;
+    const std::string safeReferer = sanitizeHeaderValue(referer);
+    const std::string normalizedHeaders = normalizeHeaderBlock(extraHeaders);
+    if (p.https) {
+        HttpResult hr = httpsRequestViaJava(method, url, body, safeReferer, normalizedHeaders, timeoutMs);
+        if (isCancelled(cancel)) {
+            HttpResult cancelled;
+            cancelled.error = "cancelled";
+            return cancelled;
+        }
+        return hr;
+    }
 
     std::string err;
-    int sock = connectWithTimeout(p.host, p.port, timeoutMs, err);
+    int sock = connectWithTimeout(p.host, p.port, timeoutMs, err, cancel);
     if (sock < 0) {
         r.error = err;
         return r;
@@ -412,27 +517,31 @@ HttpResult httpRequest(const std::string& method,
     req << "Host: " << p.host;
     if (p.port != 80) req << ":" << p.port;
     req << "\r\n";
-    // 插件 headers 原样写进请求（名值均剔除 CR/LF，避免头注入）
-    if (!extraHeaders.empty()) req << extraHeaders;
-    if (!headerPresent(extraHeaders, "User-Agent")) req << "User-Agent: " << kUserAgent << "\r\n";
-    if (!headerPresent(extraHeaders, "Accept")) req << "Accept: */*\r\n";
-    if (!referer.empty() && !headerPresent(extraHeaders, "Referer")) {
-        req << "Referer: " << referer << "\r\n";
+    // 插件 headers 已逐行清洗、统一为 CRLF 结尾，且剔除头名非法的行。
+    if (!normalizedHeaders.empty()) req << normalizedHeaders;
+    if (!headerPresent(normalizedHeaders, "User-Agent")) req << "User-Agent: " << kUserAgent << "\r\n";
+    if (!headerPresent(normalizedHeaders, "Accept")) req << "Accept: */*\r\n";
+    if (!safeReferer.empty() && !headerPresent(normalizedHeaders, "Referer")) {
+        req << "Referer: " << safeReferer << "\r\n";
     }
-    if (method == "POST" && !headerPresent(extraHeaders, "Content-Type")) {
+    if (method == "POST" && !headerPresent(normalizedHeaders, "Content-Type")) {
         req << "Content-Type: application/x-www-form-urlencoded\r\n";
     }
     if (method == "POST") req << "Content-Length: " << body.size() << "\r\n";
     req << "Connection: close\r\n\r\n";
     if (method == "POST") req << body;
 
-    if (!sendAll(sock, req.str())) {
+    if (!sendAll(sock, req.str(), cancel)) {
         close(sock);
-        r.error = "send_failed";
+        r.error = isCancelled(cancel) ? "cancelled" : "send_failed";
         return r;
     }
-    std::string raw = readAll(sock, timeoutMs);
+    std::string raw = readAll(sock, timeoutMs, cancel);
     close(sock);
+    if (isCancelled(cancel)) {
+        r.error = "cancelled";
+        return r;
+    }
     if (raw.empty()) {
         r.error = "read_timeout";
         return r;
@@ -440,7 +549,6 @@ HttpResult httpRequest(const std::string& method,
     parseResponse(raw, r);
     return r;
 }
-
 bool tcpPing(const std::string& host, int port, int timeoutMs) {
     std::string err;
     int sock = connectWithTimeout(host, port, timeoutMs, err);

@@ -62,6 +62,7 @@ object FallbackProtocol {
         const val NO_WEBVIEW = "NO_WEBVIEW"
         const val SSL_ERROR = "SSL_ERROR"
         const val ACCOUNT_LOCKED = "ACCOUNT_LOCKED"
+        const val NOTIFICATION_DENIED = "NOTIFICATION_DENIED"
         const val USER_CANCEL = "USER_CANCEL"
 
         // 结果码的 FAIL_SOFT / FAIL_HARD 归类与码文案已全部由 C++ fallbackEngine 负责。

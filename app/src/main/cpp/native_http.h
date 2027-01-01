@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <string>
 
 namespace lumina {
@@ -18,7 +19,8 @@ HttpResult httpRequest(const std::string& method,
                        const std::string& body,
                        const std::string& referer,
                        const std::string& extraHeaders,
-                       int timeoutMs);
+                       int timeoutMs,
+                       const std::atomic<bool>* cancel = nullptr);
 
 // HTTPS 由 Kotlin 的 HttpsTransport 执行；native_bridge.cpp 实现这两个入口。
 bool httpsTransportAvailable();

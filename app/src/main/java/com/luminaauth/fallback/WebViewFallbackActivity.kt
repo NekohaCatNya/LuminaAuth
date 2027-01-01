@@ -1,6 +1,7 @@
 package com.luminaauth.fallback
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
@@ -28,25 +29,62 @@ class WebViewFallbackActivity : Activity() {
     private var started = false
     private var reported = false
     private var ownsRequest = false
+    private var resumed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching { window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)) }
-        requestId = intent?.getStringExtra(FallbackProtocol.EXTRA_REQUEST_ID).orEmpty()
-        if (requestId.isBlank()) { finish(); return }
+        val id = intent?.getStringExtra(FallbackProtocol.EXTRA_REQUEST_ID).orEmpty()
+        if (id.isBlank()) { finish(); return }
+        loadRequest(id)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val newId = intent.getStringExtra(FallbackProtocol.EXTRA_REQUEST_ID).orEmpty()
+        if (newId.isBlank() || newId == requestId) return
+        // singleTask 复用旧实例时，如果旧请求还没上报结果，先按取消结束旧请求，
+        // 再装载新 requestId，避免旧请求一直悬空等待。
+        if (ownsRequest && !reported && requestId.isNotBlank()) {
+            reported = true
+            FallbackClient.reportResult(
+                applicationContext, requestId, "activity",
+                FallbackProtocol.Code.USER_CANCEL, "activity_replaced", false
+            )
+        }
+        cleanup()
+        resetForNewRequest(newId)
+        loadRequest(newId)
+    }
+
+    private fun resetForNewRequest(id: String) {
+        requestId = id
+        request = null
+        root = null
+        webView = null
+        runner = null
+        started = false
+        reported = false
+        ownsRequest = false
+        runCatching { window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)) }
+    }
+
+    private fun loadRequest(id: String) {
+        requestId = id
         // 启动先 getState 校验必须 WAITING_USER，否则 finish
-        val state = FallbackClient.getState(applicationContext, requestId)
+        val state = FallbackClient.getState(applicationContext, id)
         if (state != FallbackProtocol.STATE_WAITING_USER) {
             finish()
             return
         }
-        if (!FallbackClient.markRunning(applicationContext, requestId)) {
+        if (!FallbackClient.markRunning(applicationContext, id)) {
             finish()
             return
         }
         ownsRequest = true
         FallbackNotifications.cancel(applicationContext)
-        val req = FallbackClient.getRequest(applicationContext, requestId)
+        val req = FallbackClient.getRequest(applicationContext, id)
         request = req
         if (req == null) {
             reportAndFinish(FallbackProtocol.Code.PAGE_ERROR, "request_missing", false)
@@ -119,43 +157,56 @@ class WebViewFallbackActivity : Activity() {
                 ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
             )
         }
+        val rid = id
         runner = WebViewRunner(
             webView = wv,
             request = req,
             cfg = req.config,
             timeouts = WebViewRunner.timeoutsFor(req, false),
-            isCancelled = { FallbackClient.isCancelled(applicationContext, requestId) },
+            isCancelled = { FallbackClient.isCancelled(applicationContext, rid) },
             onResult = { code, detail, hit ->
-                reportAndFinish(code, detail, hit)
+                if (requestId == rid) reportAndFinish(code, detail, hit)
             },
         )
+        maybeStartRunner()
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         webView?.let {
             runCatching { it.onResume() }
             runCatching { it.resumeTimers() }
         }
-        if (!started && runner != null) {
-            started = true
-            val rq = request
-            if (rq != null) {
-                FallbackClient.appendLog(
-                    applicationContext,
-                    "rid=$requestId stage=activity event=start timeout_ms=${WebViewRunner.timeoutsFor(rq, false).totalMs}"
-                )
-            }
-            runner?.start()
-        }
+        maybeStartRunner()
     }
 
     override fun onPause() {
+        resumed = false
         webView?.let {
             runCatching { it.pauseTimers() }
             runCatching { it.onPause() }
         }
         super.onPause()
+    }
+
+    private fun maybeStartRunner() {
+        if (!resumed || started || runner == null) return
+        started = true
+        // onNewIntent 复用已 resumed 的 Activity 时不会再次走 onResume，
+        // 这里补一次新 WebView 的恢复调用。
+        webView?.let {
+            runCatching { it.onResume() }
+            runCatching { it.resumeTimers() }
+        }
+        val rq = request
+        if (rq != null) {
+            FallbackClient.appendLog(
+                applicationContext,
+                "rid=$requestId stage=activity event=start timeout_ms=${WebViewRunner.timeoutsFor(rq, false).totalMs}"
+            )
+        }
+        runner?.start()
     }
 
     private fun reportAndFinish(code: String, detail: String, hit: Boolean) {
@@ -175,6 +226,7 @@ class WebViewFallbackActivity : Activity() {
         val wv = webView
         webView = null
         root?.removeAllViews()
+        root = null
         FallbackWebViewOps.destroy(wv)
     }
 

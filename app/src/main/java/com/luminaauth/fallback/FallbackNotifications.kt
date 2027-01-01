@@ -22,8 +22,10 @@ object FallbackNotifications {
         }
     }
 
-    fun showWaiting(context: Context, requestId: String) {
+    fun showWaiting(context: Context, requestId: String): Boolean {
         try {
+            val manager = NotificationManagerCompat.from(context)
+            if (!manager.areNotificationsEnabled()) return false
             ensureChannel(context)
             val open = PendingIntent.getActivity(
                 context, requestId.hashCode(),
@@ -49,8 +51,11 @@ object FallbackNotifications {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setOnlyAlertOnce(true)
                 .build()
-            NotificationManagerCompat.from(context).notify(NOTIFY_ID, n)
-        } catch (_: Throwable) {}
+            manager.notify(NOTIFY_ID, n)
+            return true
+        } catch (_: Throwable) {
+            return false
+        }
     }
 
     fun cancel(context: Context) {
