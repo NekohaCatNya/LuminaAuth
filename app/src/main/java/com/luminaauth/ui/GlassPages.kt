@@ -33,6 +33,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -121,6 +125,11 @@ fun LoginPageGlass(
                         onValueChange = onPasswordChange,
                         modifier = Modifier.fillMaxWidth(),
                         label = "密码",
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done,
+                        ),
                     )
                 }
             }
@@ -300,6 +309,8 @@ fun SettingsPageGlass(
     var enhancedMode by remember { mutableStateOf(PrefUtils.isEnhancedModeEnabled(context)) }
     var detectMode by remember { mutableStateOf(PrefUtils.getDetectMode(context)) }
     val notifyDetect = detectMode == PrefUtils.MODE_NOTIFY
+    // 只有“事件驱动 + 增强模式”才真正走周期轮询兜底；其余模式（默认事件驱动、通知检测）下检测速度不生效
+    val pollSpeedEffective = enhancedMode && !notifyDetect
     var netChannel by remember {
         mutableStateOf(PrefUtils.getNetChannel(context).coerceIn(0, NetworkChannel.labels.lastIndex))
     }
@@ -431,27 +442,36 @@ fun SettingsPageGlass(
             Card(Modifier.fillMaxWidth()) {
                 PreferenceSlider(
                     title = "检测速度",
-                    summary = "两次检测之间的间隔",
+                    summary = when {
+                        notifyDetect -> "通知检测模式下不生效"
+                        !enhancedMode -> "事件驱动模式下不生效，开启增强模式后启用"
+                        else -> "两次检测之间的间隔"
+                    },
                     icon = MiuixIcons.Refresh,
-                    value = pollSec,
-                    valueText = String.format(Locale.US, "%.1f 秒", pollSec),
+                    value = if (pollSpeedEffective) pollSec else 0f,
+                    valueText = if (pollSpeedEffective) String.format(Locale.US, "%.1f 秒", pollSec) else "0 秒",
                     valueRange = 0.5f..10f,
                     steps = 94,
-                    onValueChange = onPollChange,
+                    enabled = pollSpeedEffective,
+                    onValueChange = { sec ->
+                        if (pollSpeedEffective) onPollChange(sec)
+                    },
                     onValueChangeFinished = {},
                 )
                 PreferenceSlider(
-                    title = "等待时间",
-                    summary = if (notifyDetect) "通知检测模式已开启，此等待被跳过" else "网络就绪后、认证前的稳定等待",
+                    title = "认证前额外延迟",
+                    summary = if (notifyDetect) "通知检测模式已开启，此延迟被跳过" else "网络就绪后、提交认证前的固定延迟",
                     icon = null,
-                    value = waitSec,
+                    value = if (notifyDetect) 0f else waitSec,
                     valueText = if (notifyDetect) "0 秒" else String.format(Locale.US, "%.0f 秒", waitSec),
                     valueRange = 0f..15f,
                     steps = 14,
                     enabled = !notifyDetect,
                     onValueChange = { sec ->
-                        waitSec = sec
-                        PrefUtils.setWaitTimeMs(context, sec.roundToInt().toLong() * 1000L)
+                        if (!notifyDetect) {
+                            waitSec = sec
+                            PrefUtils.setWaitTimeMs(context, sec.roundToInt().toLong() * 1000L)
+                        }
                     },
                     onValueChangeFinished = {},
                 )

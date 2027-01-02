@@ -44,9 +44,9 @@ private const val PAGE_BASIC_SETTINGS = 1
  *
  * 两页放在同一个 Activity 里，和高级设置页一样用 [HorizontalPager] 承载左右翻页（可滑动、可点按钮翻页）：
  * - 第二页 [OobePermissionScreen]：照 HyperCeiler provision 权限设置页布局的 4 项权限清单
- *   （定位 / 通知 / 电池优化 / 自启动），顶部换成 HyperOS 4 OOBE 的小锁 Lottie 动图；
+ *   （定位 / 通知 / 电池优化 / 自启动），顶部换成 HyperOS 4 OOBE 的Compose 自绘小锁动图；
  *   点返回（左上角箭头 / 系统返回）回到第一页；点「继续」（必须权限齐全）或「跳过」翻到第三页。
- * - 第三页 [OobeBasicSettingsScreen]：保留 HyperOS 4 OOBE 的「基础设置」页头（齿轮 Lottie 动图 + 大标题 +
+ * - 第三页 [OobeBasicSettingsScreen]：保留 HyperOS 4 OOBE 的「基础设置」页头（Compose 自绘齿轮动图 + 大标题 +
  *   顶部 miuix 模糊/折叠标题），标题以下复用插件生成页面内容；底部保留「跳过 / 继续」按钮栏
  *   （[OobeBottomBar]），两键都进入第四页（设置完毕）。
  */

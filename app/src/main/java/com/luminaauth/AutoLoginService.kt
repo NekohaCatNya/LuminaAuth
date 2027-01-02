@@ -1076,11 +1076,20 @@ class AutoLoginService : Service() {
                     notifyResult(false, message)
                     return@Thread
                 }
-                val skipStableBuffer = fastAuthRequested || skipReady
+                // 认证前额外延迟：只在非通知检测模式下生效；固定等满配置时长，分段 sleep，
+                // 服务销毁时 authThread.interrupt() 会立即打断。
                 fastAuthRequested = false
-                if (!skipStableBuffer) {
-                    // 原来是无脑 sleep，现在是“IP 一就绪就走”，最多等配置的时长
-                    waitUntilIpReady(PrefUtils.getWaitTimeMs(this@AutoLoginService), timing.ipPollMs)
+                if (!notifyMode) {
+                    val extraWaitMs = PrefUtils.getWaitTimeMs(this@AutoLoginService)
+                    if (extraWaitMs > 0L) {
+                        val waitSec = (extraWaitMs + 999L) / 1000L
+                        updateStatus(this, Phase.IP_READY, "校园网自动认证", "网络已就绪，认证前额外延迟 ${waitSec} 秒...")
+                        LogBuffer.addDetail("AUTH", "pre_wait_ms=$extraWaitMs")
+                        if (!waitBeforeAuthInterruptibly(extraWaitMs)) {
+                            LogBuffer.addDetail("AUTH", "pre_wait_cancel reason=interrupted")
+                            return@Thread
+                        }
+                    }
                     updateStatus(this, Phase.IP_READY, "校园网自动认证", "网络已就绪，正在提交认证请求...")
                 }
 
@@ -1371,13 +1380,20 @@ class AutoLoginService : Service() {
         return false
     }
 
-    /** 稳定性等待：IP 有效就立刻返回，不再死等满配置时长。 */
-    private fun waitUntilIpReady(maxMs: Long, stepMs: Long = 250L) {
-        if (maxMs <= 0L) return
-        val deadline = System.currentTimeMillis() + maxMs
-        while (System.currentTimeMillis() < deadline) {
-            if (isValidIp(LoginService.getLocalIPv4(this))) return
-            try { Thread.sleep(stepMs.coerceIn(50L, 1000L)) } catch (_: InterruptedException) { return }
+    /** 认证前额外延迟：固定等待指定时长，分段 sleep，服务销毁/线程被 interrupt 时立即中止。 */
+    private fun waitBeforeAuthInterruptibly(ms: Long): Boolean {
+        if (ms <= 0L) return true
+        val deadline = System.currentTimeMillis() + ms
+        while (true) {
+            if (destroyed || Thread.currentThread().isInterrupted) return false
+            val remain = deadline - System.currentTimeMillis()
+            if (remain <= 0L) return true
+            try {
+                Thread.sleep(minOf(remain, 100L))
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
         }
     }
 

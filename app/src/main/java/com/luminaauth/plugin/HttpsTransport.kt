@@ -2,8 +2,13 @@ package com.luminaauth.plugin
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import com.luminaauth.NetworkChannel
 import java.security.SecureRandom
 import java.security.cert.CertificateException
@@ -29,13 +34,53 @@ import javax.net.ssl.X509TrustManager
  *   ERR\n<message>
  *
  * 先按系统默认证书校验请求；如果校园网关使用自签证书导致握手失败，
- * 再仅对本次请求降级为“信任该网关证书”。这不是给公网 API 用的。
+ * 再仅对本次请求降级为“信任该网关证书”。降级只允许目标解析到内网/本机地址，
+ * 避免公网 HTTPS 被中间人证书降级；这不是给公网 API 用的。
  */
 object HttpsTransport {
     private const val MAX_BODY_BYTES = 512 * 1024
     private const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/153.0.0.0 Mobile Safari/537.36"
+
+    /** 当前线程正在执行的插件登录取消令牌（由 PluginRuntime 绑定，HttpsTransport 同线程同步调用）。 */
+    private val threadCancelToken = ThreadLocal<Long>()
+    private val activeConnections = ConcurrentHashMap<Long, HttpsURLConnection>()
+    private val activeTokens: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+    private val cancelledTokens: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    fun setThreadCancelToken(token: Long) {
+        if (token != 0L) {
+            activeTokens.add(token)
+            threadCancelToken.set(token)
+        } else {
+            threadCancelToken.remove()
+        }
+    }
+
+    fun clearThreadCancelToken() {
+        threadCancelToken.remove()
+    }
+
+    /**
+     * 取消令牌对应的在途 HTTPS 请求：disconnect 会中断正在阻塞的 connect/read，
+     * 避免 HTTP 尝试已判定超时后旧请求仍继续提交、与 WebView 兜底重复登录。
+     */
+    fun cancel(token: Long) {
+        if (token == 0L || !activeTokens.contains(token)) return
+        cancelledTokens.add(token)
+        activeConnections[token]?.let { conn -> runCatching { conn.disconnect() } }
+    }
+
+    fun releaseCancelToken(token: Long) {
+        if (token == 0L) return
+        activeConnections.remove(token)
+        activeTokens.remove(token)
+        cancelledTokens.remove(token)
+    }
+
+    private fun isCancelled(token: Long): Boolean =
+        token != 0L && cancelledTokens.contains(token)
 
     @JvmStatic
     fun request(
@@ -47,14 +92,17 @@ object HttpsTransport {
         timeoutMs: Int,
     ): String {
         val timeout = if (timeoutMs > 0) timeoutMs else 8000
+        val token = threadCancelToken.get() ?: 0L
+        if (isCancelled(token)) return "ERR\ncancelled"
         return try {
-            execute(method, url, body, referer, headers, timeout, insecure = false)
+            execute(method, url, body, referer, headers, timeout, insecure = false, token = token)
         } catch (t: Throwable) {
-            if (isTlsTrustFailure(t)) {
+            if (isCancelled(token)) return "ERR\ncancelled"
+            if (isTlsTrustFailure(t) && isPrivateDestination(url)) {
                 try {
-                    execute(method, url, body, referer, headers, timeout, insecure = true)
+                    execute(method, url, body, referer, headers, timeout, insecure = true, token = token)
                 } catch (t2: Throwable) {
-                    errorText(t2)
+                    if (isCancelled(token)) "ERR\ncancelled" else errorText(t2)
                 }
             } else {
                 errorText(t)
@@ -70,10 +118,15 @@ object HttpsTransport {
         headers: String?,
         timeoutMs: Int,
         insecure: Boolean,
+        token: Long,
     ): String {
+        if (isCancelled(token)) throw IOException("cancelled")
         val parsed = URL(url)
         if (!parsed.protocol.equals("https", ignoreCase = true)) {
             return "ERR\nnot_https_url"
+        }
+        if (insecure && !isPrivateDestination(url)) {
+            throw IOException("insecure_tls_not_allowed")
         }
         // 优先走 NetworkChannel 当前选中的网络；仅依赖 bindProcessToNetwork
         // 在 bind_process=false 或绑定失败时会回落到系统默认网络，可能走错网卡。
@@ -81,6 +134,15 @@ object HttpsTransport {
             NetworkChannel.boundNetwork?.openConnection(parsed)
         }.getOrNull() ?: parsed.openConnection()) as? HttpsURLConnection
             ?: return "ERR\nnot_https_url"
+        if (token != 0L) {
+            if (isCancelled(token)) return "ERR\ncancelled"
+            activeConnections[token] = connection
+            if (isCancelled(token)) {
+                runCatching { connection.disconnect() }
+                activeConnections.remove(token, connection)
+                return "ERR\ncancelled"
+            }
+        }
         try {
             if (insecure) {
                 connection.sslSocketFactory = insecureFactory()
@@ -125,8 +187,39 @@ object HttpsTransport {
             val text = decoded.toString(Charsets.UTF_8)
             return "OK\n$code\n$text"
         } finally {
-            connection.disconnect()
+            if (token != 0L) activeConnections.remove(token, connection)
+            runCatching { connection.disconnect() }
         }
+    }
+
+    /**
+     * 是否只解析到内网/本机地址（私有 IPv4、CGNAT、IPv6 ULA/link-local/loopback）。
+     * DNS 走当前绑定的通道，避免绑定 WiFi 时误用默认网络解析。
+     */
+    private fun isPrivateDestination(url: String): Boolean {
+        val host = runCatching { URL(url).host }.getOrNull()
+            ?.trim('.')?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+        val addrs = runCatching {
+            NetworkChannel.boundNetwork?.getAllByName(host) ?: InetAddress.getAllByName(host)
+        }.getOrNull() ?: return false
+        if (addrs.isEmpty()) return false
+        return addrs.all { isPrivateAddress(it) }
+    }
+
+    private fun isPrivateAddress(addr: InetAddress): Boolean {
+        if (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress) return true
+        val bytes = addr.address
+        if (addr is Inet4Address && bytes.size == 4) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            // 100.64.0.0/10 运营商级 NAT，部分校园内网会使用
+            return b0 == 100 && b1 in 64..127
+        }
+        if (addr is Inet6Address && bytes.size == 16) {
+            // fc00::/7 唯一本地地址
+            return (bytes[0].toInt() and 0xFE) == 0xFC
+        }
+        return false
     }
 
     private fun applyHeaders(connection: HttpsURLConnection, block: String?): Set<String> {

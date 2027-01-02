@@ -25,24 +25,30 @@ object PluginRuntime {
     fun login(state: SessionState, cancelToken: Long = 0L): Outcome = run(state, login = true, cancelToken = cancelToken)
 
     private fun run(state: SessionState, login: Boolean, cancelToken: Long = 0L): Outcome {
-        return try {
-            val stateJson = stateJson(state)
-            val raw = if (login) {
-                if (cancelToken != 0L) {
-                    NativeBridge.nativePluginLoginCancelable(state.plugin.id, stateJson, cancelToken)
+        val token = if (login) cancelToken else 0L
+        if (token != 0L) HttpsTransport.setThreadCancelToken(token)
+        try {
+            return try {
+                val stateJson = stateJson(state)
+                val raw = if (login) {
+                    if (cancelToken != 0L) {
+                        NativeBridge.nativePluginLoginCancelable(state.plugin.id, stateJson, cancelToken)
+                    } else {
+                        NativeBridge.nativePluginLogin(state.plugin.id, stateJson)
+                    }
                 } else {
-                    NativeBridge.nativePluginLogin(state.plugin.id, stateJson)
+                    NativeBridge.nativePluginCheck(state.plugin.id, stateJson)
                 }
-            } else {
-                NativeBridge.nativePluginCheck(state.plugin.id, stateJson)
+                applyResult(state, raw)
+            } catch (t: Throwable) {
+                state.reason = "plugin_error"
+                state.detail = "插件运行异常 ${t.javaClass.simpleName}"
+                state.outcome = Outcome.ERROR
+                LogBuffer.addDetail("PLUGIN", "runtime_fail ${t.javaClass.simpleName}")
+                Outcome.ERROR
             }
-            applyResult(state, raw)
-        } catch (t: Throwable) {
-            state.reason = "plugin_error"
-            state.detail = "插件运行异常 ${t.javaClass.simpleName}"
-            state.outcome = Outcome.ERROR
-            LogBuffer.addDetail("PLUGIN", "runtime_fail ${t.javaClass.simpleName}")
-            Outcome.ERROR
+        } finally {
+            if (token != 0L) HttpsTransport.clearThreadCancelToken()
         }
     }
 

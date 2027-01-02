@@ -9,6 +9,7 @@ import com.luminaauth.LogBuffer
 import com.luminaauth.NativeBridge
 import com.luminaauth.LoginService
 import com.luminaauth.PrefUtils
+import com.luminaauth.plugin.HttpsTransport
 import com.luminaauth.plugin.Outcome
 import com.luminaauth.plugin.Plugin
 import com.luminaauth.plugin.PluginRuntime
@@ -237,6 +238,7 @@ object FallbackCoordinator {
                 } catch (t: Throwable) {
                     errorRef.set(t)
                 } finally {
+                    HttpsTransport.releaseCancelToken(cancelToken)
                     runCatching { NativeBridge.nativeReleaseCancelToken(cancelToken) }
                 }
             }, "fallback-http")
@@ -244,14 +246,16 @@ object FallbackCoordinator {
             try {
                 worker.start()
             } catch (t: Throwable) {
+                HttpsTransport.releaseCancelToken(cancelToken)
                 runCatching { NativeBridge.nativeReleaseCancelToken(cancelToken) }
                 throw t
             }
             worker.join(timeoutMs)
             if (worker.isAlive) {
-                // 超时后通过原生取消令牌中断 socket / 阻止后续请求步骤，避免线程继续提交与
-                // 后续 WebView 尝试并发；HTTPS Java 调用由自身 connect/read 超时收敛。
+                // 超时后通过原生取消令牌中断 socket / 阻止后续请求步骤；在途 HTTPS
+                // 连接也会同步 disconnect，避免旧请求继续提交与后续 WebView 尝试并发。
                 runCatching { NativeBridge.nativeCancelRequest(cancelToken) }
+                HttpsTransport.cancel(cancelToken)
                 worker.join(HTTP_CANCEL_GRACE_MS)
                 if (worker.isAlive) {
                     LogBuffer.addDetail("AUTH_FLOW", "fallback-http cancel grace elapsed, worker still active")

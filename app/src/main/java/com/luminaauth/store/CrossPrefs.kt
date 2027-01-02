@@ -155,11 +155,20 @@ class CrossPrefs private constructor(private val file: File) {
             val next = editor.applyTo(base)
             val dir = file.parentFile
             if (dir != null && !dir.exists()) dir.mkdirs()
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(encode(next), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                // rename 失败（极少数 ROM）时退化为直接覆写
-                file.writeText(encode(next), Charsets.UTF_8)
+            val encoded = encode(next).toByteArray(Charsets.UTF_8)
+            // 临时文件名带 pid + 纳秒，避免界面进程与 :autologin 进程同时写时互相覆盖同名 .tmp。
+            val tmp = File(
+                file.parentFile,
+                file.name + ".tmp-" + android.os.Process.myPid() + "-" + System.nanoTime()
+            )
+            try {
+                writeSynced(tmp, encoded)
+                if (!tmp.renameTo(file)) {
+                    // rename 失败（极少数 ROM）时退化为直接覆写
+                    writeSynced(file, encoded)
+                }
+            } finally {
+                if (tmp.exists()) tmp.delete()
             }
             cache = next
             stamp = stampOf()
@@ -167,6 +176,15 @@ class CrossPrefs private constructor(private val file: File) {
         val touched = editor.touchedKey()
         if (touched != null) {
             for (l in listeners) runCatching { l(touched) }
+        }
+    }
+
+    private fun writeSynced(target: File, bytes: ByteArray) {
+        target.outputStream().use { out ->
+            out.write(bytes)
+            out.flush()
+            // 凭据与设置落盘后再 rename，降低掉电/进程被杀后读到空文件的概率。
+            runCatching { out.fd.sync() }
         }
     }
 

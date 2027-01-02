@@ -30,10 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.airbnb.lottie.LottieComposition
-import com.airbnb.lottie.compose.LottieAnimation
-import com.airbnb.lottie.compose.LottieCompositionSpec
-import com.airbnb.lottie.compose.rememberLottieComposition
 import com.luminaauth.ui.glass.BarBackdropContent
 import com.luminaauth.ui.glass.BarBlurHost
 import com.luminaauth.ui.glass.BlurredBar
@@ -55,7 +51,7 @@ private val OOBE_ACTIONBAR_TOP = 50.dp
 private val OOBE_ACTIONBAR_PADDING_H = 20.dp
 private val OOBE_ACTIONBAR_ICON_SIZE = 40.dp
 
-// 页头：齿轮 Lottie + 「基础设置」大标题
+// 页头：自绘齿轮动图 + 「基础设置」大标题
 private val OOBE_GEAR_TOP = 10.dp
 private val OOBE_GEAR_SIZE = 80.dp
 private val OOBE_GEAR_BOTTOM_GAP = 8.dp
@@ -74,7 +70,7 @@ private const val OOBE_HEADER_KEY = "oobe_basic_settings_header"
 /**
  * OOBE 第三页（基础设置）外壳：复用插件生成页的内容，只把页头换成基础设置页头。
  *
- * - 页头包含返回按钮、齿轮 Lottie 动图（只播一次，停在最后一帧）与大标题「基础设置」；
+ * - 页头包含返回按钮、Compose 自绘齿轮动图（只播一次，停在最后一帧）与大标题「基础设置」；
  * - 页面顶部用 miuix 渐进模糊栏（[BlurredBar] + [BarBlurHost]）；
  * - 向上滚动时大标题滑到模糊栏下边缘即收起到顶部 actionbar 标题位置，滑回时还原；
  * - [content] 直接传插件生成页的 LazyListScope 内容，底部固定按钮与弹窗走 [overlay]。
@@ -102,10 +98,6 @@ internal fun OobePluginGenScaffold(
         targetValue = if (collapsed) 1f else 0f,
         animationSpec = tween(durationMillis = 160),
         label = "oobeBasicTopTitleAlpha",
-    )
-
-    val gearComposition by rememberLottieComposition(
-        LottieCompositionSpec.Asset("oobe/basic_settings.json")
     )
 
     BarBlurHost(enabled = blurEnabled) {
@@ -143,7 +135,6 @@ internal fun OobePluginGenScaffold(
                     ) {
                         item(key = OOBE_HEADER_KEY, contentType = "oobe_basic_header") {
                             OobeBasicSettingsHeader(
-                                composition = gearComposition,
                                 largeTitleAlpha = 1f - topTitleAlpha,
                             )
                         }
@@ -215,7 +206,6 @@ internal fun OobePluginGenScaffold(
 
 @Composable
 private fun OobeBasicSettingsHeader(
-    composition: LottieComposition?,
     largeTitleAlpha: Float,
 ) {
     val scheme = MiuixTheme.colorScheme
@@ -225,9 +215,7 @@ private fun OobeBasicSettingsHeader(
             .padding(top = OOBE_GEAR_TOP),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        LottieAnimation(
-            composition = composition,
-            iterations = 1,
+        OobeGearIcon(
             modifier = Modifier.size(OOBE_GEAR_SIZE),
         )
         Spacer(Modifier.height(OOBE_GEAR_BOTTOM_GAP))

@@ -10,8 +10,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.lifecycleScope
 import com.luminaauth.abouteffect.LocalEnableBlur
 import com.luminaauth.theme.LuminaAuthTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 应用内首次启动引导（OOBE）承载 Activity —— 第一页（欢迎页）。
@@ -65,6 +68,12 @@ class OobeActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+        // 第一页停留时后台预热第二页权限状态：第二页首帧直接读内存快照，避免在主线程同步查系统服务/反射。
+        // 首次进入时等入场动画跑一小段再查，避免和第一页首帧的流光/模糊抢资源。
+        lifecycleScope.launch {
+            delay(if (firstBoot) 350L else 0L)
+            OobePermissionCache.refresh(applicationContext)
         }
     }
 

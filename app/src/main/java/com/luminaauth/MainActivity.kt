@@ -54,6 +54,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -94,6 +95,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -501,7 +506,11 @@ fun SchoolAutologinApp() {
                     onControlDrag = { isControlDragging = it }
                 )
                 1 -> PluginGenPage(onPluginSaved = { pluginTick++ })
-                2 -> LogPage()
+                2 -> LogPage(
+                    active = pagerState.currentPage == 2 &&
+                        pagerState.settledPage == 2 &&
+                        !pagerState.isScrollInProgress
+                )
                 3 -> SettingsPageGlass(
                     autoAuth = autoAuth,
                     pollSec = pollSec,
@@ -615,6 +624,11 @@ private fun LoginPage(
                     onValueChange = onPasswordChange,
                     modifier = Modifier.fillMaxWidth(),
                     label = "密码",
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
                 )
                 if (isps.size > 1) {
                     Spacer(Modifier.height(16.dp))
@@ -694,37 +708,47 @@ private const val LOG_PREFETCH_UP = 20
 private const val LOG_PREFETCH_DOWN = 60
 /** 实时模式下轮询新日志的间隔。 */
 private const val LOG_POLL_MS = 700L
+/** 首屏 / 新增日志逐条进入列表的间隔。 */
+private const val LOG_REVEAL_STEP_MS = 12L
 
 /** 一条日志在界面上的最小模型：序号用于游标与列表 key，不再需要 page 概念。 */
-private data class LogRow(val seq: Long, val text: String)
+private data class LogRow(val seq: Long, val text: String, val popIn: Boolean = false)
 
 private fun List<Pair<Long, String>>.toRows(): List<LogRow> =
     map { LogRow(it.first, it.second) }
 
 @Composable
-private fun LogPage() {
+private fun LogPage(active: Boolean) {
     val context = LocalContext.current
     val onSurface = MiuixTheme.colorScheme.onSurface
     val secondary = MiuixTheme.colorScheme.onSurfaceContainerVariant
     val boxBg = MiuixTheme.colorScheme.surfaceContainer
     val errorColor = Color(0xFFEF4444)
     val lifecycleOwner = LocalLifecycleOwner.current
+    var appResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
 
     // 已加载窗口：[rows.first().seq, rows.last().seq]；窗口本身最多 LOG_WINDOW_MAX 条。
     var rows by remember { mutableStateOf<List<LogRow>>(emptyList()) }
     var firstAvail by remember { mutableLongStateOf(0L) }
     var lastAvail by remember { mutableLongStateOf(0L) }
     var hasLoaded by remember { mutableStateOf(false) }
+    // 首屏在逐条展开期间为 true：阻止轮询与滚动加载插进来重复拉取。
+    var revealing by remember { mutableStateOf(false) }
+    // 本进程写日志时给轮询一个加速信号（服务进程的日志靠轮询）
+    var pollTick by remember { mutableIntStateOf(0) }
+    // 清空 / 切页时递增，让正在逐条展开的旧协程立刻停手。
+    var loadGeneration by remember { mutableIntStateOf(0) }
+    // 已播放过弹入动画的行；滚出再滚回来不重播。
+    val playedPopIn = remember { mutableSetOf<Long>() }
     // 实时模式：停在底部时新日志自动追加；用户一旦上滑就看历史，不再被拽回底部。
     var autoScroll by remember { mutableStateOf(true) }
     var loadingUp by remember { mutableStateOf(false) }
     var loadingDown by remember { mutableStateOf(false) }
-    // 页面每次回到前台 +1：重新拉一屏，避免 ON_STOP 丢掉窗口后回来空白
-    var resumeGen by remember { mutableIntStateOf(0) }
-    // 本进程写日志时给轮询一个加速信号（服务进程的日志靠轮询）
-    var pollTick by remember { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val popShiftPx = with(LocalDensity.current) { 5.dp.toPx() }
 
     // 是否停在底部：实时追加只在“停在底部”时发生。
     // 这里只读不写 autoScroll —— 之前用 isScrollInProgress 反向翻 autoScroll，
@@ -744,27 +768,47 @@ private fun LogPage() {
         lastAvail = b.getOrElse(1) { 0L }
     }
 
-    /** 首屏：拉到最新一屏（最多 100 条），底部对齐。 */
+    /** 首屏：拉到最新一屏（最多 100 条），从旧到新逐条弹入，底部对齐。 */
     suspend fun loadLatest() {
-        refreshBounds()
-        if (lastAvail <= 0L) {
-            rows = emptyList()
+        if (revealing) return
+        revealing = true
+        val epoch = ++loadGeneration
+        rows = emptyList()
+        playedPopIn.clear()
+        hasLoaded = false
+        try {
+            refreshBounds()
+            if (epoch != loadGeneration) return
+            if (lastAvail <= 0L) {
+                rows = emptyList()
+                hasLoaded = true
+                return
+            }
+            val start = (lastAvail - LOG_INITIAL_ROWS + 1).coerceAtLeast(1L)
+            val fetched = withContext(Dispatchers.IO) {
+                LogBridge.range(context, start, (lastAvail - start + 1).toInt())
+            }.toRows()
+            if (epoch != loadGeneration) return
             hasLoaded = true
-            return
+            for (row in fetched) {
+                if (epoch != loadGeneration) return
+                rows = rows + row.copy(popIn = true)
+                if (autoScroll && atBottom) listState.scrollToItem(rows.size)
+                delay(LOG_REVEAL_STEP_MS)
+            }
+        } finally {
+            if (epoch == loadGeneration) revealing = false
         }
-        val start = (lastAvail - LOG_INITIAL_ROWS + 1).coerceAtLeast(1L)
-        val fetched = withContext(Dispatchers.IO) {
-            LogBridge.range(context, start, (lastAvail - start + 1).toInt())
-        }.toRows()
-        rows = fetched
-        hasLoaded = true
     }
 
     /** 向上翻：按需拉更早的一批，逐条插到头部；到最早可用条目就停。 */
     suspend fun loadOlder() {
+        if (!active || !appResumed) return
         if (loadingUp) return
+        if (revealing) return
         if (rows.isEmpty()) return
         if (rows.first().seq <= firstAvail) return
+        val epoch = loadGeneration
         loadingUp = true
         try {
             val end = rows.first().seq - 1
@@ -774,47 +818,72 @@ private fun LogPage() {
             }.toRows().filter { it.seq < rows.first().seq }
             // 视觉上逐条进入：一条条插到头部，等价于“边滑边加载”
             for (row in fetched.asReversed()) {
+                if (epoch != loadGeneration) return
                 // 头部插入更早的行：服务侧缓冲本身最多 1000 条，窗口不会因此超限
-                rows = listOf(row) + rows
-                delay(12)
+                rows = listOf(row.copy(popIn = true)) + rows
+                delay(LOG_REVEAL_STEP_MS)
             }
         } finally {
             loadingUp = false
         }
     }
 
-    /** 向下翻 / 实时追加：拉更新的一批；超出 1000 条窗口就丢最旧的。 */
+    /** 向下翻 / 实时追加：拉更新的一批并逐条追加；超出 1000 条窗口就丢最旧的。 */
     suspend fun loadNewer() {
+        if (!active || !appResumed) return
         if (loadingDown) return
+        if (revealing) return
+        val epoch = loadGeneration
         loadingDown = true
         try {
             val from = rows.lastOrNull()?.seq ?: run { loadLatest(); return }
             refreshBounds()
+            if (epoch != loadGeneration) return
             if (lastAvail <= from) return
             val start = from + 1
             val count = minOf(lastAvail - start + 1, LOG_PREFETCH_DOWN.toLong()).toInt()
             val fetched = withContext(Dispatchers.IO) { LogBridge.range(context, start, count) }
                 .toRows().filter { it.seq > from }
             if (fetched.isEmpty()) return
-            var merged = rows + fetched
-            if (merged.size > LOG_WINDOW_MAX) {
-                merged = merged.subList(merged.size - LOG_WINDOW_MAX, merged.size).toList()
+            for (row in fetched) {
+                if (epoch != loadGeneration) return
+                var next = rows + row.copy(popIn = true)
+                if (next.size > LOG_WINDOW_MAX) {
+                    val drop = next.size - LOG_WINDOW_MAX
+                    next.subList(0, drop).forEach { playedPopIn.remove(it.seq) }
+                    next = next.subList(drop, next.size).toList()
+                }
+                rows = next
+                if (autoScroll && atBottom) listState.scrollToItem(rows.size)
+                delay(LOG_REVEAL_STEP_MS)
             }
-            rows = merged
-            if (autoScroll) listState.scrollToItem(rows.size)
         } finally {
             loadingDown = false
         }
     }
 
-    // 监听只跟随日志页生命周期：离开本页/退后台立刻解绑，避免后台重组。
+    // 只跟踪 Activity 前后台；监听与加载由 active + appResumed 双重门控。
     DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> appResumed = true
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> appResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 只有真正停留在日志页且前台时才监听日志变化；没翻到/滑走/退后台立刻解绑。
+    DisposableEffect(active, appResumed) {
+        if (!active || !appResumed) return@DisposableEffect onDispose {}
         val mainHandler = Handler(Looper.getMainLooper())
         val refreshPending = AtomicBoolean(false)
         val disposed = AtomicBoolean(false)
         val refresh = Runnable {
             refreshPending.set(false)
-            // 新日志到达：自动滚动模式下让轮询立刻补一刀，不必等下一个 700ms
+            // 新日志到达：让轮询立刻补一刀，不必等下一个 700ms
             if (!disposed.get()) pollTick++
         }
         val listener = object : LogBuffer.LogListener {
@@ -823,74 +892,95 @@ private fun LogPage() {
                 if (refreshPending.compareAndSet(false, true)) mainHandler.postDelayed(refresh, 300)
             }
         }
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    LogBuffer.setListener(listener)
-                    resumeGen++
-                }
-                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> {
-                    LogBuffer.clearListener(listener)
-                    mainHandler.removeCallbacks(refresh)
-                    refreshPending.set(false)
-                    // 页面不可见就丢掉窗口：已格式化的行在后台没有用处
-                    rows = emptyList()
-                    hasLoaded = false
-                }
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            LogBuffer.setListener(listener)
-        }
+        LogBuffer.setListener(listener)
         onDispose {
             disposed.set(true)
-            lifecycleOwner.lifecycle.removeObserver(observer)
             LogBuffer.clearListener(listener)
             mainHandler.removeCallbacks(refresh)
         }
     }
 
-    // 首屏/回前台加载：可见且还没加载过才拉，页面不可见不产生任何 IPC。
-    LaunchedEffect(resumeGen) {
-        while (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            delay(120)
+    // 只有 pager 完全静止且停在日志页（active=true）才加载：
+    // 滑过/经过日志页时 isScrollInProgress 为 true，不会产生任何日志 IPC。
+    // 真正停稳后立刻逐条拉取并弹入。
+    LaunchedEffect(active, appResumed) {
+        if (!appResumed) {
+            loadGeneration++
+            revealing = false
+            rows = emptyList()
+            playedPopIn.clear()
+            hasLoaded = false
+            firstAvail = 0L
+            lastAvail = 0L
+            loadingUp = false
+            loadingDown = false
+            return@LaunchedEffect
         }
-        if (!hasLoaded) loadLatest()
+        if (!active) {
+            // 经过或滑走：立刻停掉进行中的加载和展开；已完整显示的窗口保留到页面销毁，
+            // 避免刚一开始横滑日志内容就闪空；若首屏还没展开完则丢弃，回来重新加载。
+            val interrupted = revealing
+            loadGeneration++
+            revealing = false
+            loadingUp = false
+            loadingDown = false
+            if (interrupted || !hasLoaded) {
+                rows = emptyList()
+                playedPopIn.clear()
+                hasLoaded = false
+                firstAvail = 0L
+                lastAvail = 0L
+            }
+            return@LaunchedEffect
+        }
+        if (hasLoaded) return@LaunchedEffect
+        loadGeneration++
+        revealing = false
+        rows = emptyList()
+        playedPopIn.clear()
+        hasLoaded = false
+        firstAvail = 0L
+        lastAvail = 0L
+        loadingUp = false
+        loadingDown = false
+        if (!active || !appResumed) return@LaunchedEffect
+        loadLatest()
         // 列表第 0 项是状态条，最后一行索引就是 rows.size
         if (rows.isNotEmpty()) listState.scrollToItem(rows.size)
     }
 
-    // 实时轮询：只在页面可见时跑；停在底部才自动追加，否则只更新可用边界。
-    LaunchedEffect(pollTick) {
+    // 实时轮询：只在日志页可见、前台且首屏逐条展开结束后才跑；
+    // 停在底部才自动追加，否则只更新可用边界。
+    LaunchedEffect(pollTick, active, appResumed) {
+        if (!active || !appResumed) return@LaunchedEffect
         while (true) {
+            if (hasLoaded && !revealing) {
+                refreshBounds()
+                val last = rows.lastOrNull()?.seq ?: 0L
+                // 服务进程重启过：序号从头开始，窗口里的旧行已经不可能再追上，直接重新拉一屏
+                if (last > 0L && lastAvail in 1L until last) {
+                    loadLatest()
+                    if (autoScroll && rows.isNotEmpty()) listState.scrollToItem(rows.size)
+                } else if (lastAvail > last && rows.isNotEmpty()) {
+                    // 只有“开着自动滚动 + 用户就停在底部”才追加，滑上去看历史时不动
+                    if (autoScroll && atBottom) loadNewer()
+                }
+            }
             delay(LOG_POLL_MS)
-            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) continue
-            refreshBounds()
-            val last = rows.lastOrNull()?.seq ?: 0L
-            // 服务进程重启过：序号从头开始，窗口里的旧行已经不可能再追上，直接重新拉一屏
-            if (last > 0L && lastAvail in 1L until last) {
-                loadLatest()
-                if (autoScroll && rows.isNotEmpty()) listState.scrollToItem(rows.size)
-                continue
-            }
-            if (lastAvail > last && rows.isNotEmpty()) {
-                // 只有“开着自动滚动 + 用户就停在底部”才追加，滑上去看历史时不动
-                if (autoScroll && atBottom) loadNewer()
-            }
         }
     }
 
-    // 滚动方向驱动加载：接近顶部往早拉，接近底部往新拉；边界处直接停，不空转。
-    LaunchedEffect(listState) {
+    // 滚动方向驱动加载：只在日志页可见、前台且首屏逐条展开结束后触发。
+    LaunchedEffect(listState, active, appResumed) {
+        if (!active || !appResumed) return@LaunchedEffect
         snapshotFlow {
             val info = listState.layoutInfo
             val first = info.visibleItemsInfo.firstOrNull()?.index ?: -1
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
             Triple(first, last, info.totalItemsCount)
         }.collect { (first, last, total) ->
-            if (first in 0..1) loadOlder()
+            if (!hasLoaded || revealing) return@collect
+            if (total > 0 && first in 0..1) loadOlder()
             if (total > 0 && last >= total - 2) loadNewer()
         }
     }
@@ -941,10 +1031,14 @@ private fun LogPage() {
                     exportLauncher.launch("lumina_run_${stamp()}.log")
                 }
                 ActionChip("清空", Modifier.weight(0.85f)) {
+                    loadGeneration++
+                    revealing = false
                     LogBridge.clear(context)
                     rows = emptyList()
+                    playedPopIn.clear()
                     firstAvail = 0L
                     lastAvail = 0L
+                    hasLoaded = true
                 }
             }
         }
@@ -959,7 +1053,10 @@ private fun LogPage() {
             ) {
                 when {
                     !hasLoaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("正在加载日志…", fontSize = 12.sp, color = secondary)
+                        // 只是滑过/还没停稳时不显示加载文案，真正停在日志页才提示加载
+                        if (active) {
+                            Text("正在加载日志…", fontSize = 12.sp, color = secondary)
+                        }
                     }
                     rows.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("暂无日志", fontSize = 12.sp, color = secondary)
@@ -1028,6 +1125,22 @@ private fun LogPage() {
                                     dim = false,
                                 )
                             }
+                            // 新行首次进入列表时播放一次弹入（淡入 + 轻微缩放 + 上移）；
+                            // playedPopIn 记录已播放的行，滚出再滚回来不重播。
+                            val animateIn = row.popIn && row.seq !in playedPopIn
+                            val pop = remember(row.seq) { Animatable(if (animateIn) 0f else 1f) }
+                            LaunchedEffect(row.seq) {
+                                if (animateIn) {
+                                    playedPopIn.add(row.seq)
+                                    pop.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.72f,
+                                            stiffness = 650f,
+                                        ),
+                                    )
+                                }
+                            }
                             // 长按整行直接进剪贴板。
                             // 不再用 SelectionContainer：这个页面是「嵌套滚动里的懒加载列表」，
                             // 系统的长按选中工具栏会被列表滚动手势打断（长按没反应 / 工具栏一闪就没）。
@@ -1037,6 +1150,14 @@ private fun LogPage() {
                                 text,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .graphicsLayer {
+                                        val p = pop.value
+                                        alpha = p.coerceIn(0f, 1f)
+                                        val s = 0.88f + 0.12f * p
+                                        scaleX = s
+                                        scaleY = s
+                                        translationY = (1f - p) * popShiftPx
+                                    }
                                     .combinedClickable(
                                         onClick = {},
                                         onLongClick = { copyRow(row.text) },

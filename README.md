@@ -19,7 +19,7 @@
 
 ## 安装与使用
 
-1. 安装 `LuminaAuth-1.2.0-vc344-<abi>.apk`（不确定架构就装 `universal`，支持覆盖升级）。
+1. 安装 `LuminaAuth-1.2.0-vc350-<abi>.apk`（不确定架构就装 `universal`，支持覆盖升级）。
 2. 打开 App，授予定位（读取 WiFi 名）、通知、电池优化等权限。
 3. 到「设置 → 高级设置 → 插件」导入自己的 `.plugin.yaml` 并设为「使用中」。
 4. 填写校园网 WiFi 名称（多个用逗号分隔），开启「自动认证」。
@@ -28,7 +28,7 @@
 
 | 项目 | 版本 |
 | --- | --- |
-| 当前版本 | **1.2.0 / vc344** |
+| 当前版本 | **1.2.0 / vc350** |
 | Android | 10+（minSdk 29 / targetSdk 34 / compileSdk 37.2） |
 | Kotlin | 2.4.10（Jetpack Compose） |
 | Rust | 1.101.0（`regex` 正则桥接，vendor 离线构建） |

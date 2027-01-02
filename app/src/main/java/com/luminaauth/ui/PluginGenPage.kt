@@ -101,7 +101,7 @@ internal fun PluginGenPage(
     onBack: (() -> Unit)? = null,
     /** 非空时在页面底部固定显示一组按钮（OOBE 的「跳过 / 继续」）；主界面由底部 Dock 承担，不传 */
     bottomBar: (@Composable () -> Unit)? = null,
-    /** OOBE 第三页：复用插件生成全部逻辑，但换成「基础设置」页头（齿轮 Lottie + 折叠标题 + 顶部模糊） */
+    /** OOBE 第三页：复用插件生成全部逻辑，但换成「基础设置」页头（自绘齿轮动图 + 折叠标题 + 顶部模糊） */
     oobeBasicSettings: Boolean = false,
 ) {
     val context = LocalContext.current

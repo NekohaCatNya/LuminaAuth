@@ -50,9 +50,8 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import com.airbnb.lottie.compose.LottieAnimation
-import com.airbnb.lottie.compose.LottieCompositionSpec
-import com.airbnb.lottie.compose.rememberLottieComposition
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.luminaauth.ui.icons.MiuixIcons
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -73,7 +72,7 @@ private val ACTIONBAR_PADDING_H = 20.dp
 private val ACTIONBAR_PADDING_V = 8.dp
 /** provision_actionbar_icon_size：back_icon 40dp */
 private val ACTIONBAR_ICON_SIZE = 40.dp
-/** provision_preview_image_size：顶部图标槽位 80dp（承载 140×140 Lottie 画布，内部图形约 60dp） */
+/** provision_preview_image_size：顶部图标槽位 80dp（承载 140×140 自绘图标画布，内部图形约 60dp） */
 private val PREVIEW_IMAGE_SIZE = 80.dp
 private val PREVIEW_IMAGE_MARGIN_TOP = 10.dp
 private val PREVIEW_IMAGE_MARGIN_BOTTOM = 8.dp
@@ -102,7 +101,7 @@ private val BOTTOM_MARGIN_BOTTOM = 44.dp
  * 布局照抄 HyperCeiler `library/provision` 的权限设置页：
  * - `provision_detail_layout.xml`：顶部 actionbar（返回）→ 70dp 预览图标 → 32sp 标题「权限设置」→ 内容区 weight 1；
  * - `PermissionSettingsActivity`：标题 `provision_permission_settings_title`、预览图标 `provision_service_state`
- *   （换成 HyperOS 4 OOBE 提取的 `password.json` 小锁 Lottie 动图）；
+ *   （换成 Compose 自绘小锁动图，对应原 HyperOS 4 OOBE 的 `password.json` 动画）；
  * - `provision_permission_layout.xml`：必须权限项（定位、通知）→「您可以稍后设置下列必要权限」（16/8dp、13sp）→ 可选项（电池优化、自启动，间距 10dp）；
  * - `PermissionItemView`（`provision_permission_list_item_view.xml`）：56dp 圆角列表项，左标题右勾选图标。
  * 权限项内容换成 LuminaAuth 实际需要的 4 个权限（定位 / 通知 / 电池优化 / 自启动），勾选状态按真实授权结果刷新；
@@ -138,10 +137,25 @@ internal fun OobePermissionScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val locationGranted = remember(refreshTick) { isLocationGranted(context) }
-    val notificationGranted = remember(refreshTick) { isNotificationGranted(context) }
-    val batteryGranted = remember(refreshTick) { isBatteryOptimizationIgnored(context) }
-    val autoStartGranted = remember(refreshTick) { isAutoStartGranted(context) }
+    // 首帧优先读取第一页停留期间后台预热的权限状态快照，避免在组合阶段同步查系统服务/反射；
+    // 没有快照时（极少见，如进程被直接恢复到本页）才同步查一次兜底。
+    var permissionSnapshot by remember {
+        mutableStateOf(
+            OobePermissionCache.peek() ?: OobePermissionSnapshot(
+                locationGranted = isLocationGranted(context),
+                notificationGranted = isNotificationGranted(context),
+                batteryGranted = isBatteryOptimizationIgnored(context),
+                autoStartGranted = isAutoStartGranted(context),
+            )
+        )
+    }
+    LaunchedEffect(refreshTick) {
+        permissionSnapshot = OobePermissionCache.refresh(context)
+    }
+    val locationGranted = permissionSnapshot.locationGranted
+    val notificationGranted = permissionSnapshot.notificationGranted
+    val batteryGranted = permissionSnapshot.batteryGranted
+    val autoStartGranted = permissionSnapshot.autoStartGranted
 
     val locationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -261,19 +275,14 @@ internal fun OobePermissionScreen(
             }
         }
 
-        // preview_image：HyperOS 4 OOBE「设置手机密码」页同款小锁 Lottie 动图，循环播放
-        val passwordComposition by rememberLottieComposition(
-            LottieCompositionSpec.Asset("oobe/password.json")
-        )
+        // preview_image：Compose 自绘小锁动图（单次播放，停在闭合状态）
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = PREVIEW_IMAGE_MARGIN_TOP, bottom = PREVIEW_IMAGE_MARGIN_BOTTOM),
             contentAlignment = Alignment.Center,
         ) {
-            LottieAnimation(
-                composition = passwordComposition,
-                iterations = 1,
+            OobeLockIcon(
                 modifier = Modifier.size(PREVIEW_IMAGE_SIZE),
             )
         }
@@ -472,6 +481,38 @@ private fun openNotificationSettings(context: Context) {
         )
     } catch (_: Exception) {
         openAppDetailsSettings(context)
+    }
+}
+
+/** 第二页首次组合用的权限状态快照，由后台线程查询并缓存在进程内。 */
+internal data class OobePermissionSnapshot(
+    val locationGranted: Boolean,
+    val notificationGranted: Boolean,
+    val batteryGranted: Boolean,
+    val autoStartGranted: Boolean,
+)
+
+/**
+ * OOBE 权限状态的进程内缓存：
+ * - 第一页停留时后台预热，第二页首帧直接读 [peek]，不在主线程同步查系统服务/反射；
+ * - 第二页进入后和授权/返回时仍通过 [refresh] 异步刷新，保证状态及时更新。
+ */
+internal object OobePermissionCache {
+    @Volatile
+    private var cached: OobePermissionSnapshot? = null
+
+    fun peek(): OobePermissionSnapshot? = cached
+
+    suspend fun refresh(context: Context): OobePermissionSnapshot {
+        val appContext = context.applicationContext
+        return withContext(Dispatchers.Default) {
+            OobePermissionSnapshot(
+                locationGranted = isLocationGranted(appContext),
+                notificationGranted = isNotificationGranted(appContext),
+                batteryGranted = isBatteryOptimizationIgnored(appContext),
+                autoStartGranted = isAutoStartGranted(appContext),
+            ).also { cached = it }
+        }
     }
 }
 
