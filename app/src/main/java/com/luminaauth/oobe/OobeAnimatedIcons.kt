@@ -44,6 +44,8 @@ private const val GEAR_PATH_DATA = "M 57.28 131.08 C 58.27 131.28 58.77 131.39 5
 // —— 小锁（password）——
 private const val LOCK_TOTAL_FRAMES = 90f
 private const val LOCK_TOTAL_MILLIS = 1500
+/** 原 Lottie 顶层预合成层从第 12 帧开始（ip = st = 12），内部图层关键帧相对预合成时间轴。 */
+private const val LOCK_PRECOMP_START_FRAMES = 12f
 
 private val LockFadeEase = CubicBezierEasing(0.167f, 0.167f, 0.833f, 0.833f)
 private val LockSlideEase = CubicBezierEasing(0.25f, 0.084f, 0.25f, 1f)
@@ -143,10 +145,11 @@ private fun gearRotationAt(frame: Float): Float = when {
 /**
  * OOBE 第二页「权限设置」顶部的小锁图标。
  *
- * 对应原 `password.json` 的 1.5s 单次动画：
- * - 0.20–0.35s 淡入；
- * - 锁体从右侧滑入并落定（x 85→70），同时锁梁从左侧滑到锁体上方；
- * - 0.55–0.75s 锁体下压回弹，锁梁向下扣合并回弹，最终停在闭合状态。
+ * 对应原 `password.json` 的 1.5s 单次动画（顶层预合成从第 12 帧开始，内部位移动画
+ * 整体延后 0.2s）：
+ * - 0.20–0.35s 在右侧起始位置淡入；
+ * - 0.30–0.66s 锁体从右侧滑入并落定（x 85→70），同时锁梁从左侧滑到锁体上方；
+ * - 0.66–0.75s 停顿，0.75–0.95s 锁体下压回弹、锁梁向下扣合并回弹，最终停在闭合状态。
  */
 @Composable
 internal fun OobeLockIcon(modifier: Modifier = Modifier) {
@@ -171,7 +174,10 @@ internal fun OobeLockIcon(modifier: Modifier = Modifier) {
         val frame = progress.value * LOCK_TOTAL_FRAMES
         val alpha = lockAlphaAt(frame)
         if (alpha <= 0f) return@Canvas
-        val lockPosition = lockPositionAt(frame)
+        // 原 Lottie 的位移与锁梁关键帧在预合成内部时间轴：先减掉顶层 12 帧起点偏移，
+        // 否则开头的淡入 / 右侧滑入前半段会被跳过，动画看起来直接从中间开始。
+        val innerFrame = (frame - LOCK_PRECOMP_START_FRAMES).coerceAtLeast(0f)
+        val lockPosition = lockPositionAt(innerFrame)
 
         val iconScale = size.minDimension / ICON_CANVAS
         val offsetX = (size.width - ICON_CANVAS * iconScale) * 0.5f
@@ -183,7 +189,7 @@ internal fun OobeLockIcon(modifier: Modifier = Modifier) {
             translate(left = lockPosition.x, top = lockPosition.y) {
                 drawPath(path = bodyPath, color = OobeIconBlue, alpha = alpha)
                 drawPath(path = keyholePath, color = OobeIconBlue, alpha = alpha)
-                buildShacklePath(shacklePath, frame)
+                buildShacklePath(shacklePath, innerFrame)
                 drawPath(
                     path = shacklePath,
                     color = OobeIconBlue,
